@@ -218,7 +218,8 @@ pub fn run_scripts(
             })
             .or_else(|| {
                 if !name.starts_with('-')
-                    && (args.len() > 1 || !tasks.iter().any(|task| task.name == *name))
+                    && (args.get(1).is_some_and(|arg| !arg.starts_with('-'))
+                        || !tasks.iter().any(|task| task.name == *name))
                 {
                     tasks.iter().find(|task| {
                         task.package.contains(name)

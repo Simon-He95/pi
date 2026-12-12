@@ -476,6 +476,40 @@ esac"#,
     }
 
     #[test]
+    fn pfind_keeps_script_arguments_when_the_script_matches_a_package_prefix() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("package.json"), r#"{"name":"root"}"#).unwrap();
+        fs::write(root.join("pnpm-workspace.yaml"), "packages: [packages/*]").unwrap();
+        for (name, script) in [("app", "build"), ("build-tools", "test")] {
+            let package = root.join("packages").join(name);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(
+                package.join("package.json"),
+                json!({"name": name, "scripts": {(script): "echo ok"}}).to_string(),
+            )
+            .unwrap();
+        }
+        fake(root, "pnpm", "printf '<%s>\\n' \"$@\"");
+        let run = |args: &[&str]| output(command(root, root).args(args).output().unwrap());
+        assert_eq!(
+            run(&["pfind", "build", "--args", "two words"]),
+            "<run>\n<--filter>\n<app>\n<build>\n<--args>\n<two words>\n"
+        );
+        assert!(fs::read_to_string(root.join("hint"))
+            .unwrap()
+            .ends_with("\tpfind app build --args 'two words'\n"));
+        assert_eq!(
+            run(&["pfind", "build", "--", "two words"]),
+            "<run>\n<--filter>\n<app>\n<build>\n<two words>\n"
+        );
+        assert_eq!(
+            run(&["pfind", "build-t", "test", "--args", "two words"]),
+            "<run>\n<--filter>\n<build-tools>\n<test>\n<--args>\n<two words>\n"
+        );
+    }
+
+    #[test]
     fn writes_replayable_fish_and_powershell_history() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
