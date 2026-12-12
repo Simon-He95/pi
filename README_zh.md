@@ -206,7 +206,7 @@ pnpm smoke:packed
 python3 tests/terminal.py
 ```
 
-合并后，等对应提交在 `main` 上的 CI 通过，登录 GitHub CLI 和 npm，再在该提交执行 `pnpm release`。命令会发布 CI 验证过的 npm 包。后续发版时在 PR 中更新 `package.json` 版本号。
+合并后，等对应提交在 `main` 上的 CI 通过，登录 GitHub CLI 和 npm，再在该提交执行 `pnpm release`。命令会发布 CI 验证过的 npm 包。后续发版时在 PR 中更新 `package.json` 版本号。 可以先执行 `pnpm release --dry-run` 预览同一个包。
 
 当前项目需要时会使用可选外部工具：
 

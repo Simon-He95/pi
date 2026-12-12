@@ -206,7 +206,7 @@ pnpm smoke:packed
 python3 tests/terminal.py
 ```
 
-On the merged commit after the CI run on `main` passes, run `pnpm release` with GitHub CLI and npm authenticated. It publishes the exact npm tarball tested by CI. Bump `package.json` in the release PR for subsequent versions.
+On the merged commit after the CI run on `main` passes, run `pnpm release` with GitHub CLI and npm authenticated. It publishes the exact npm tarball tested by CI. Bump `package.json` in the release PR for subsequent versions. Run `pnpm release --dry-run` to preview the same tarball without publishing.
 
 Optional external tools are used when the current project needs them:
 
