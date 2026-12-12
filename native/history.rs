@@ -22,6 +22,9 @@ fn suppressed() -> bool {
 }
 
 fn shell() -> String {
+    if let Ok(shell) = env::var("PRUN_HISTORY_SHELL") {
+        return shell;
+    }
     for (variable, shell) in [
         ("FISH_VERSION", "fish"),
         ("ZSH_VERSION", "zsh"),
@@ -147,8 +150,9 @@ pub fn init(args: &[String]) -> Result<()> {
     });
     let bin = args
         .get(1)
+        .filter(|arg| !arg.is_empty())
         .cloned()
-        .or_else(|| env::var("PRUN_BIN").ok())
+        .or_else(|| env::var("PRUN_BIN").ok().filter(|arg| !arg.is_empty()))
         .unwrap_or_else(|| "prun".into());
     let template = match shell.as_str() {
         "zsh" => include_str!("hooks/zsh.txt"),
@@ -157,25 +161,23 @@ pub fn init(args: &[String]) -> Result<()> {
         "powershell" | "pwsh" => include_str!("hooks/pwsh.txt"),
         _ => return Err(format!("Unsupported shell: {shell}").into()),
     };
-    if matches!(shell.as_str(), "fish" | "powershell" | "pwsh") {
-        let words = shlex::split(&bin).ok_or("Invalid PRUN_BIN")?;
-        let quoted = words
-            .iter()
-            .map(|word| quote_for_shell(word, &shell))
-            .collect::<Vec<_>>();
-        if shell == "fish" {
-            print!(
-                "{}",
-                template.replace("PI_BIN_PLACEHOLDER", &quoted.join(" "))
-            );
-        } else {
-            print!(
-                "{}",
-                template.replace("'PI_BIN_PLACEHOLDER'", &quoted.join(", "))
-            );
-        }
+    let words = shlex::split(&bin).ok_or("Invalid PRUN_BIN")?;
+    let quoted = words
+        .iter()
+        .map(|word| quote_for_shell(word, &shell))
+        .collect::<Vec<_>>();
+    if matches!(shell.as_str(), "powershell" | "pwsh") {
+        print!(
+            "{}",
+            template
+                .replace("PI_SHELL_PLACEHOLDER", &shell)
+                .replace("'PI_BIN_PLACEHOLDER'", &quoted.join(", "))
+        );
     } else {
-        print!("{}", template.replace("PI_BIN_PLACEHOLDER", &quote(&bin)));
+        print!(
+            "{}",
+            template.replace("PI_BIN_PLACEHOLDER", &quoted.join(" "))
+        );
     }
     Ok(())
 }

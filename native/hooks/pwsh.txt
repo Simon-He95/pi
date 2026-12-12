@@ -1,6 +1,6 @@
 $script:__prun_bin = @('PI_BIN_PLACEHOLDER')
 $env:PRUN_HOOK_ACTIVE = "1"
-$env:PRUN_HISTORY_SHELL = "pwsh"
+$env:PRUN_HISTORY_SHELL = "PI_SHELL_PLACEHOLDER"
 $script:__PRUN_HISTORY_READY = $false
 
 function global:prun {

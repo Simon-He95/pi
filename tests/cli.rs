@@ -158,6 +158,14 @@ fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
         assert!(script.contains("PRUN_HOOK_ACTIVE"));
         assert!(script.contains(marker), "{shell}: {script}");
     }
+    let bash = output(invoke(
+        root,
+        "prun",
+        &["--init", "bash", "node '/path with spaces/prun.mjs'"],
+    ));
+    assert!(bash.contains("local -a cmd=(node '/path with spaces/prun.mjs')"));
+    let legacy_ps = output(invoke(root, "prun", &["--init", "powershell"]));
+    assert!(legacy_ps.contains(r#"$env:PRUN_HISTORY_SHELL = "powershell""#));
     let pwsh = output(invoke(root, "prun", &["--init", "pwsh", "node ./prun.mjs"]));
     assert!(pwsh.contains("@('node', './prun.mjs')"));
     for command in ["prun", "pfind"] {

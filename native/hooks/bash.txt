@@ -1,9 +1,7 @@
 export PRUN_HOOK_ACTIVE=1
 export PRUN_HISTORY_SHELL=bash
 prun() {
-  local bin=PI_BIN_PLACEHOLDER
-  local -a cmd
-  read -r -a cmd <<< "$bin"
+  local -a cmd=(PI_BIN_PLACEHOLDER)
   command "${cmd[@]}" "$@"
 }
 __prun_sync_history() {
