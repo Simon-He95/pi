@@ -1,6 +1,8 @@
 use crate::{find_program, history, picker, pnpm_needs_npm, project, run, Result};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -36,35 +38,90 @@ fn manifests(root: &Path, tool: &str) -> Vec<PathBuf> {
             ..Default::default()
         };
         let (mut includes, mut excludes) = (Vec::new(), Vec::new());
+        let mut search_roots: BTreeMap<PathBuf, usize> = BTreeMap::new();
+        let excluded = ["node_modules", ".git"];
         for pattern in patterns.iter().filter_map(Value::as_str) {
-            let (pattern, matchers) = match pattern
+            let (pattern, exclude) = match pattern
                 .strip_prefix('!')
                 .filter(|rest| !rest.starts_with('('))
             {
-                Some(pattern) => (pattern, &mut excludes),
-                None => (pattern, &mut includes),
+                Some(pattern) => (pattern, true),
+                None => (pattern, false),
             };
             let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-            if let Ok(matcher) = farmfe_ecosystem_glob::compile_matcher(pattern, &options) {
-                matchers.push(matcher);
+            let Ok(matcher) = farmfe_ecosystem_glob::compile_matcher(pattern, &options) else {
+                continue;
+            };
+            if exclude {
+                excludes.push(matcher);
+                continue;
+            }
+            let mut base = root.to_path_buf();
+            let mut reachable = true;
+            let mut literal_segments = 0;
+            // Stop before the first glob component. WalkDir would not follow symlinked directories.
+            for segment in pattern.split('/') {
+                if segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || !segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"@._- ".contains(&byte))
+                {
+                    break;
+                }
+                base.push(segment);
+                literal_segments += 1;
+                if excluded.contains(&segment)
+                    || !fs::symlink_metadata(&base).is_ok_and(|metadata| metadata.is_dir())
+                {
+                    reachable = false;
+                    break;
+                }
+            }
+            if reachable {
+                includes.push(matcher);
+                let depth = if !pattern.contains("**")
+                    && pattern
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"@._- /*?".contains(&byte))
+                {
+                    pattern.split('/').count() - literal_segments + 1
+                } else {
+                    usize::MAX
+                };
+                search_roots
+                    .entry(base)
+                    .and_modify(|previous| *previous = (*previous).max(depth))
+                    .or_insert(depth);
             }
         }
-        if !includes.is_empty() {
-            files.extend(files_below(root, &["node_modules", ".git"]).filter(|path| {
-                if !path.file_name().is_some_and(|name| name == "package.json") {
-                    return false;
-                }
-                let relative = path.parent().unwrap().strip_prefix(root).unwrap();
-                let relative = relative
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                includes
-                    .iter()
-                    .any(|pattern| pattern.is_match(&relative).unwrap_or(false))
-                    && !excludes
+        let mut covered: Option<(PathBuf, usize)> = None;
+        for (base, depth) in search_roots {
+            if covered.as_ref().is_some_and(|(parent, parent_depth)| {
+                base.strip_prefix(parent).is_ok_and(|relative| {
+                    relative.components().count().saturating_add(depth) <= *parent_depth
+                })
+            }) {
+                continue;
+            }
+            files.extend(
+                files_below(WalkDir::new(&base).max_depth(depth), &excluded).filter(|path| {
+                    if !path.file_name().is_some_and(|name| name == "package.json") {
+                        return false;
+                    }
+                    let relative = path.parent().unwrap().strip_prefix(root).unwrap();
+                    let relative = relative
+                        .to_string_lossy()
+                        .replace(std::path::MAIN_SEPARATOR, "/");
+                    includes
                         .iter()
                         .any(|pattern| pattern.is_match(&relative).unwrap_or(false))
-            }));
+                        && !excludes
+                            .iter()
+                            .any(|pattern| pattern.is_match(&relative).unwrap_or(false))
+                }),
+            );
+            covered = Some((base, depth));
         }
     }
     files.sort();
@@ -73,10 +130,10 @@ fn manifests(root: &Path, tool: &str) -> Vec<PathBuf> {
 }
 
 fn files_below<'a>(
-    root: &Path,
+    walker: WalkDir,
     excluded_dirs: &'a [&'a str],
 ) -> impl Iterator<Item = PathBuf> + 'a {
-    WalkDir::new(root)
+    walker
         .sort_by_file_name()
         .into_iter()
         .filter_entry(move |entry| {
@@ -132,7 +189,7 @@ pub fn language_file(root: &Path, name: &str, extension: &str) -> Option<PathBuf
     let file = format!("{name}.{extension}");
     let main = Path::new(name).join(format!("main.{extension}"));
     files_below(
-        root,
+        WalkDir::new(root),
         &["node_modules", ".git", "target", ".venv", "__pycache__"],
     )
     .find(|path| {
@@ -266,7 +323,7 @@ pub fn run_scripts(
     {
         let mut packages: Vec<(&PathBuf, String)> = Vec::new();
         for task in &tasks {
-            if task.dir != workspace && !packages.iter().any(|(dir, _)| **dir == task.dir) {
+            if task.dir != workspace && !packages.last().is_some_and(|(dir, _)| **dir == task.dir) {
                 packages.push((
                     &task.dir,
                     format!(
@@ -368,17 +425,33 @@ pub fn run_scripts(
                         .into(),
                 );
             }
-            let labels = choices
+            let same_package = choices.iter().all(|task| task.dir == choices[0].dir);
+            let heading = if same_package && !choices[0].package.is_empty() {
+                format!("{} · {prompt}", choices[0].package)
+            } else {
+                prompt.to_owned()
+            };
+            let names: Vec<_> = choices
                 .iter()
                 .map(|task| {
-                    if find {
-                        format!("{} · {}   {}", task.package, task.name, task.body)
+                    if find && !same_package {
+                        Cow::Owned(format!("{} · {}", task.package, task.name))
                     } else {
-                        format!("{}   {}", task.name, task.body)
+                        Cow::Borrowed(task.name.as_str())
                     }
                 })
-                .collect::<Vec<_>>();
-            let selection = picker::select(prompt, &labels, picker::Mode::Script)?;
+                .collect();
+            let labels: Vec<_> = names
+                .iter()
+                .zip(&choices)
+                .map(|(name, task)| (name.as_ref(), task.body.as_str()))
+                .collect();
+            let heading_accent = if find && same_package {
+                choices[0].package.len()
+            } else {
+                0
+            };
+            let selection = picker::select_scripts(&heading, heading_accent, &labels)?;
             let Some(&index) = selection.first() else {
                 return Ok(130);
             };
