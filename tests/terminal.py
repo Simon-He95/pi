@@ -213,6 +213,7 @@ printf '%s\\n' "$*" >> installs
             terminal.send(b"\r")
             frame = terminal.read_until(b"2/2")
             assert frame.count(b"@sample/web") == 1
+            assert b"\x1b[38;5;179m@sample/web\x1b[39m" in frame
             assert b"Select a script" in frame
             assert b"\x1b[4;1H" in frame and b"  echo dev" in frame
             terminal.send(b"\r")

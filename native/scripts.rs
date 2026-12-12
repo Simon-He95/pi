@@ -446,7 +446,12 @@ pub fn run_scripts(
                 .zip(&choices)
                 .map(|(name, task)| (name.as_ref(), task.body.as_str()))
                 .collect();
-            let selection = picker::select_scripts(&heading, &labels)?;
+            let heading_accent = if find && same_package {
+                choices[0].package.len()
+            } else {
+                0
+            };
+            let selection = picker::select_scripts(&heading, heading_accent, &labels)?;
             let Some(&index) = selection.first() else {
                 return Ok(130);
             };

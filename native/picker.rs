@@ -164,10 +164,14 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
         .iter()
         .map(|label| clean_label(label))
         .collect::<Vec<_>>();
-    select_labels(prompt, &labels, None, mode)
+    select_labels(prompt, 0, &labels, None, mode)
 }
 
-pub fn select_scripts(prompt: &str, options: &[(&str, &str)]) -> io::Result<Vec<usize>> {
+pub fn select_scripts(
+    prompt: &str,
+    heading_accent: usize,
+    options: &[(&str, &str)],
+) -> io::Result<Vec<usize>> {
     let mut labels = Vec::with_capacity(options.len());
     let mut splits = Vec::with_capacity(options.len());
     for (name, command) in options {
@@ -182,7 +186,7 @@ pub fn select_scripts(prompt: &str, options: &[(&str, &str)]) -> io::Result<Vec<
         splits.push(name.len());
         labels.push(Cow::Owned(format!("{name} {command}")));
     }
-    select_labels(prompt, &labels, Some(&splits), Mode::Script)
+    select_labels(prompt, heading_accent, &labels, Some(&splits), Mode::Script)
 }
 
 #[derive(PartialEq)]
@@ -196,6 +200,7 @@ struct Paint {
 
 fn select_labels(
     prompt: &str,
+    heading_accent: usize,
     labels: &[Cow<'_, str>],
     splits: Option<&[usize]>,
     mode: Mode,
@@ -426,7 +431,15 @@ fn select_labels(
                     }
                 }
                 let mut start = 0;
-                if colors && paint.text.starts_with("› ") {
+                if colors && y == 0 && heading_accent > 0 {
+                    start = heading_accent.min(paint.text.len());
+                    queue!(
+                        out,
+                        SetForegroundColor(accent),
+                        Print(&paint.text[..start]),
+                        SetForegroundColor(foreground)
+                    )?;
+                } else if colors && paint.text.starts_with("› ") {
                     queue!(
                         out,
                         SetForegroundColor(accent),
