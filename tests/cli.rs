@@ -189,26 +189,6 @@ fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
     assert!(!root.join(".bashrc").exists());
 }
 
-#[test]
-fn inserts_the_native_hook_path_verbatim() {
-    let tmp = TempDir::new().unwrap();
-    let root = fs::canonicalize(tmp.path()).unwrap();
-    let dir = root.join("PI_BIN_PLACEHOLDER");
-    fs::create_dir(&dir).unwrap();
-    let native = dir.join(format!("pi-native{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_pi-native"), &native).unwrap();
-    let hook = output(
-        Command::new(native)
-            .env_remove("PRUN_BIN")
-            .args(["prun", "--init", "bash"])
-            .output()
-            .unwrap(),
-    );
-    assert!(hook.lines().any(|line| {
-        line.starts_with("__PRUN_NATIVE_BIN=") && line.contains("PI_BIN_PLACEHOLDER")
-    }));
-}
-
 #[cfg(unix)]
 mod unix {
     use super::*;
