@@ -2,7 +2,7 @@ use crate::{picker, project, Result};
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::{IsTerminal, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -50,6 +50,7 @@ fn shell() -> String {
 
 fn hint_path() -> PathBuf {
     env::var_os("CCOMMAND_HISTORY_HINT")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             env::var_os("XDG_CACHE_HOME")
@@ -261,29 +262,95 @@ pub fn record(command: &[String], install: bool) {
     if !install && !enabled("CCOMMAND_DIRECT_HISTORY") {
         return;
     }
-    let shell = shell();
-    let (file, entry) = match shell.as_str() {
-        "zsh" => (
-            project::home().join(".zsh_history"),
-            format!(": {}:0;{command}", time.as_secs()),
-        ),
-        "fish" => (
-            project::home().join(".local/share/fish/fish_history"),
-            format!("- cmd: {command}\n  when: {}", time.as_secs()),
-        ),
-        "bash" => (
-            env::var_os("HISTFILE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| project::home().join(".bash_history")),
-            if env::var_os("HISTTIMEFORMAT").is_some() {
-                format!("#{}\n{command}", time.as_secs())
-            } else {
-                command
-            },
-        ),
-        _ => return,
+    let history_shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/bash".into());
+    let shell = Path::new(&history_shell)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("bash");
+    let file = match shell {
+        "zsh" => project::home().join(".zsh_history"),
+        "fish" => project::home().join(".local/share/fish/fish_history"),
+        _ => env::var_os("HISTFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| project::home().join(".bash_history")),
     };
-    if let Ok(mut file) = OpenOptions::new().append(true).open(file) {
-        let _ = writeln!(file, "{entry}");
+    let format = if matches!(shell, "fish" | "zsh") {
+        shell
+    } else {
+        "bash"
+    };
+    let _ = persist_history(&file, format, &command, time.as_secs());
+}
+
+fn persist_history(file: &Path, shell: &str, command: &str, seconds: u64) -> io::Result<()> {
+    let contents = fs::read_to_string(file)?;
+    let mut lines = contents.lines().peekable();
+    let mut entries = Vec::new();
+    let mut matched_fish = None;
+    while let Some(line) = lines.next() {
+        let mut entry = line.to_owned();
+        let text = match shell {
+            "zsh" if line.starts_with(": ") => line.split_once(';').map_or(line, |(_, text)| text),
+            "fish" if line.starts_with("- cmd: ") => {
+                while lines
+                    .peek()
+                    .is_some_and(|line| line.is_empty() || line.starts_with(' '))
+                {
+                    entry.push('\n');
+                    entry.push_str(lines.next().unwrap());
+                }
+                &line[7..]
+            }
+            "bash"
+                if line
+                    .strip_prefix('#')
+                    .is_some_and(|time| time.parse::<u64>().is_ok())
+                    && lines.peek().is_some() =>
+            {
+                let next = lines.next().unwrap();
+                entry.push('\n');
+                entry.push_str(next);
+                next
+            }
+            _ => line,
+        };
+        if text.trim() != command {
+            entries.push(entry);
+        } else if shell == "fish" {
+            matched_fish = Some(entry);
+        }
     }
+    let entry = match shell {
+        "zsh" => format!(": {seconds}:0;{command}"),
+        "fish" => {
+            let mut entry = format!("- cmd: {command}\n  when: {seconds}");
+            if let Some(previous) = matched_fish {
+                for line in previous
+                    .lines()
+                    .skip(1)
+                    .filter(|line| !line.trim_start().starts_with("when:"))
+                {
+                    entry.push('\n');
+                    entry.push_str(line);
+                }
+            }
+            entry
+        }
+        _ if env::var_os("HISTTIMEFORMAT").is_some() => format!("#{seconds}\n{command}"),
+        _ => command.into(),
+    };
+    let parent = file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    output
+        .as_file()
+        .set_permissions(fs::metadata(file)?.permissions())?;
+    for entry in entries {
+        writeln!(output, "{entry}")?;
+    }
+    writeln!(output, "{entry}")?;
+    output.persist(file)?;
+    Ok(())
 }

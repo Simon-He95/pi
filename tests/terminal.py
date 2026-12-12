@@ -67,7 +67,7 @@ def main():
             "PI_AUTO_INIT": "1", "PI_NO_AUTO_INIT": "1",
             "XDG_CONFIG_HOME": str(root / "config"),
         }
-        for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT"):
+        for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT", "NO_COLOR"):
             test_env.pop(name, None)
         package = {
             "name": "terminal-smoke",
@@ -97,7 +97,8 @@ def main():
             terminal.resize(12, 60)
             terminal.send("\x1b[200~中文\x1b[201~".encode())
             redraw = terminal.read_until(b"1/3")
-            assert "› 中文-task".encode() in redraw
+            assert b"\x1b[38;5;214m\x1b[1m" + "中文".encode() in redraw
+            assert b"\x1b[22m\x1b[38;5;14m-task" in redraw
             assert b"omega-started" not in redraw
             terminal.send(b"\r")
             terminal.read_until(b"terminal-selection-ok\r\n")
@@ -128,6 +129,32 @@ def main():
         }
         assert hint.read_text().endswith("\tpil alpha -S omega -D\n")
 
+        (root / "package-lock.json").unlink()
+        (root / "pnpm-workspace.yaml").write_text("packages: [packages/*]\n")
+        workspace_package = root / "packages/web"
+        workspace_package.mkdir(parents=True)
+        (workspace_package / "package.json").write_text(json.dumps({
+            "name": "@sample/web", "scripts": {"dev": "echo dev", "build": "echo build"},
+        }))
+        pnpm = root / "pnpm"
+        pnpm.write_text("#!/bin/sh\nprintf '<%s>\\n' \"$@\" > child-argv\n")
+        pnpm.chmod(0o755)
+        direct = root / ".bash_history"
+        direct.write_text("echo keep\npfind @sample/web dev --args 'two words'\n")
+        history_env.update({"CCOMMAND_DIRECT_HISTORY": "1", "HISTFILE": str(direct)})
+        history_env.pop("HISTTIMEFORMAT", None)
+        with Terminal(["node", repo / "pfind.mjs", "--args", "two words"], root, history_env) as terminal:
+            terminal.read_until(b"Select a workspace package")
+            terminal.send(b"\r")
+            terminal.read_until(b"Select a script")
+            terminal.send(b"\r")
+        assert (root / "child-argv").read_text().splitlines() == [
+            "<run>", "<--filter>", "<@sample/web>", "<dev>", "<--args>", "<two words>",
+        ]
+        assert hint.read_text().endswith("\tpfind @sample/web dev --args 'two words'\n")
+        assert direct.read_text().splitlines() == [
+            "echo keep", "pfind @sample/web dev --args 'two words'",
+        ]
         (root / "bun.lock").touch()
         with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
             terminal.read_until(b"Esc Cancel")

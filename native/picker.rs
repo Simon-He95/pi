@@ -5,7 +5,7 @@ use crossterm::{
         KeyModifiers,
     },
     execute, queue,
-    style::{Color, Print, ResetColor, SetForegroundColor},
+    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, IsTerminal, Write};
@@ -44,18 +44,47 @@ pub fn zh() -> bool {
     std::env::var("PI_Lang").as_deref() == Ok("zh")
 }
 
-pub fn score(option: &str, query: &str) -> Option<usize> {
-    let mut chars = option.chars().enumerate();
-    let mut score = 0;
-    let mut previous = 0;
-    for (index, needle) in query.chars().enumerate() {
-        let (position, _) = chars.find(|(_, ch)| *ch == needle)?;
-        score += if index == 0 {
-            position
+pub fn score(option: &str, query: &str) -> Option<i64> {
+    query.split_whitespace().try_fold(0, |score, needle| {
+        match_word(option, needle, |_| {}).map(|weight| score + weight)
+    })
+}
+
+fn match_word(option: &str, needle: &str, mut mark: impl FnMut(usize)) -> Option<i64> {
+    if let Some(index) = option.find(needle) {
+        for (offset, _) in needle.char_indices() {
+            mark(index + offset);
+        }
+        return Some(if option == needle {
+            100_000
+        } else if index == 0 {
+            90_000 - (option.len() - needle.len()) as i64
         } else {
-            (position - previous - 1) * 2
-        };
-        previous = position;
+            70_000 - index as i64
+        });
+    }
+    let mut haystack = option.char_indices();
+    let mut score = 1_000 + (30 - (option.len() as i64 - needle.len() as i64)).max(0);
+    let mut previous = 0;
+    for ch in needle.chars() {
+        let (position, _) = haystack.find(|(_, candidate)| *candidate == ch)?;
+        score += 10;
+        if position == previous {
+            score += 15;
+        }
+        if position == 0 {
+            score += 12;
+        }
+        if option[..position]
+            .chars()
+            .next_back()
+            .is_some_and(|previous| " _-./:".contains(previous))
+        {
+            score += 8;
+        }
+        score -= (position - previous) as i64;
+        previous = position + ch.len_utf8();
+        mark(position);
     }
     Some(score)
 }
@@ -107,7 +136,8 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
     let mut matches: Vec<_> = (0..options.len()).collect();
     let mut cursor = 0usize;
     let mut offset = 0usize;
-    let mut previous = Vec::new();
+    let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
+    let colors = std::env::var_os("NO_COLOR").is_none();
     loop {
         let (width, height) = terminal::size()?;
         let limit = usize::from(height.saturating_sub(3));
@@ -164,6 +194,8 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
             };
         }
         let mut color = Color::Reset;
+        let lower_query = input.to_lowercase();
+        let mut marks = Vec::with_capacity(rows.len());
         for (y, row) in rows.iter_mut().enumerate() {
             let mut remaining = usize::from(width.saturating_sub(1));
             let mut end = 0;
@@ -176,9 +208,47 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                 end = index + ch.len_utf8();
             }
             row.truncate(end);
-            let old = previous.get(y).map_or("", String::as_str);
-            if old != row {
-                let next_color = if row.starts_with('›') || y == 1 {
+            let mut highlighted = Vec::new();
+            if colors && !lower_query.trim().is_empty() && y >= 2 && y + 1 < usize::from(height) {
+                if let Some(&id) = matches.get(offset + y - 2) {
+                    let mut matched = Vec::new();
+                    for word in lower_query.split_whitespace() {
+                        match_word(&searchable[id], word, |position| matched.push(position));
+                    }
+                    matched.sort_unstable();
+                    matched.dedup();
+                    let prefix = if multiple {
+                        "› [ ] ".len()
+                    } else {
+                        "› ".len()
+                    };
+                    let prefix = if row.starts_with('›') {
+                        prefix
+                    } else {
+                        prefix - 2
+                    };
+                    let mut lower_offset = 0;
+                    let mut matches = matched.into_iter().peekable();
+                    for (position, ch) in labels[id].char_indices() {
+                        if prefix + position >= row.len() {
+                            break;
+                        }
+                        let end =
+                            lower_offset + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                        if matches.peek().is_some_and(|&offset| offset < end) {
+                            highlighted.push(prefix + position);
+                            while matches.peek().is_some_and(|&offset| offset < end) {
+                                matches.next();
+                            }
+                        }
+                        lower_offset = end;
+                    }
+                }
+            }
+            let old = previous.get(y);
+            let old_text = old.map_or("", |(text, _)| text.as_str());
+            if old_text != row || old.is_some_and(|(_, marks)| *marks != highlighted) {
+                let next_color = if colors && (row.starts_with('›') || y == 1) {
                     Color::Cyan
                 } else {
                     Color::Reset
@@ -187,13 +257,37 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                     queue!(out, SetForegroundColor(next_color))?;
                     color = next_color;
                 }
-                queue!(out, MoveTo(0, y as u16), Print(row))?;
-                if old.chars().map(|ch| ch.width().unwrap_or(0)).sum::<usize>()
+                queue!(out, MoveTo(0, y as u16))?;
+                let mut start = 0;
+                let mut next = highlighted.iter().copied().peekable();
+                while let Some(index) = next.next() {
+                    let mut end = index + row[index..].chars().next().unwrap().len_utf8();
+                    while next.peek() == Some(&end) {
+                        next.next();
+                        end += row[end..].chars().next().unwrap().len_utf8();
+                    }
+                    queue!(
+                        out,
+                        Print(&row[start..index]),
+                        SetForegroundColor(Color::AnsiValue(214)),
+                        SetAttribute(Attribute::Bold),
+                        Print(&row[index..end]),
+                        SetAttribute(Attribute::NormalIntensity),
+                        SetForegroundColor(next_color)
+                    )?;
+                    start = end;
+                }
+                queue!(out, Print(&row[start..]))?;
+                if old_text
+                    .chars()
+                    .map(|ch| ch.width().unwrap_or(0))
+                    .sum::<usize>()
                     > usize::from(width.saturating_sub(1)) - remaining
                 {
                     queue!(out, Clear(ClearType::UntilNewLine))?;
                 }
             }
+            marks.push(highlighted);
         }
         if color != Color::Reset {
             queue!(out, ResetColor)?;
@@ -209,7 +303,7 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
             )?;
         }
         out.flush()?;
-        previous = rows;
+        previous = rows.into_iter().zip(marks).collect();
 
         #[cfg(unix)]
         let event = loop {
@@ -328,7 +422,7 @@ fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>) {
         .enumerate()
         .filter_map(|(id, label)| score(label, &query).map(|score| (score, id)))
         .collect();
-    ranked.sort_unstable();
+    ranked.sort_unstable_by_key(|&(score, id)| (std::cmp::Reverse(score), id));
     matches.clear();
     matches.extend(ranked.into_iter().map(|(_, id)| id));
 }

@@ -179,6 +179,11 @@ pub fn run_scripts(
     } else {
         tool
     };
+    let prompt = if picker::zh() {
+        "请选择要执行的脚本"
+    } else {
+        "Select a script"
+    };
     let mut package_argument = false;
     if let Some(package) = args.first().filter(|_| find).and_then(|name| {
         tasks
@@ -191,7 +196,9 @@ pub fn run_scripts(
                         .is_ok_and(|dir| dir == Path::new(name))
             })
             .or_else(|| {
-                if args.len() > 1 {
+                if !name.starts_with('-')
+                    && (args.len() > 1 || !tasks.iter().any(|task| task.name == *name))
+                {
                     tasks.iter().find(|task| {
                         task.package.contains(name)
                             || task
@@ -209,6 +216,47 @@ pub fn run_scripts(
         tasks.retain(|task| task.dir == package);
         package_argument = true;
     }
+    if find
+        && !package_argument
+        && allow_picker
+        && matches!(tool, "pnpm" | "yarn")
+        && args.first().is_none_or(|arg| arg.starts_with('-'))
+    {
+        let mut packages: Vec<(&PathBuf, String)> = Vec::new();
+        for task in &tasks {
+            if task.dir != workspace && !packages.iter().any(|(dir, _)| **dir == task.dir) {
+                packages.push((
+                    &task.dir,
+                    format!(
+                        "{}  -  {}",
+                        task.package,
+                        task.dir
+                            .strip_prefix(workspace)
+                            .unwrap_or(&task.dir)
+                            .display()
+                    ),
+                ));
+            }
+        }
+        if !packages.is_empty() {
+            let labels = packages
+                .iter()
+                .map(|(_, label)| label.clone())
+                .collect::<Vec<_>>();
+            let prompt = if picker::zh() {
+                "请选择要执行的目录"
+            } else {
+                "Select a workspace package"
+            };
+            let selected = picker::select(prompt, &labels, false)?;
+            let Some(&index) = selected.first() else {
+                return Ok(130);
+            };
+            let dir = packages[index].0.clone();
+            tasks.retain(|task| task.dir == dir);
+            package_argument = true;
+        }
+    }
     let request = if args.first().is_some_and(|arg| !arg.starts_with('-')) {
         args.remove(0)
     } else {
@@ -221,18 +269,32 @@ pub fn run_scripts(
     {
         return Ok(run_file(command, cwd, &request, &args)?.unwrap());
     }
-    let exact = tasks
-        .iter()
-        .filter(|task| task.name == request)
-        .collect::<Vec<_>>();
-    let query = request.to_lowercase();
-    let choices = if exact.is_empty() {
+    let choices = if find || request.is_empty() {
+        let exact = tasks
+            .iter()
+            .filter(|task| task.name == request)
+            .collect::<Vec<_>>();
+        if exact.is_empty() {
+            let query = request.to_lowercase();
+            tasks
+                .iter()
+                .filter(|task| picker::score(&task.name.to_lowercase(), &query).is_some())
+                .collect()
+        } else {
+            exact
+        }
+    } else {
         tasks
             .iter()
-            .filter(|task| picker::score(&task.name.to_lowercase(), &query).is_some())
-            .collect::<Vec<_>>()
-    } else {
-        exact
+            .find(|task| task.name == request)
+            .or_else(|| tasks.iter().find(|task| task.name.starts_with(&request)))
+            .or_else(|| {
+                tasks
+                    .iter()
+                    .find(|task| legacy_script_match(&task.name, &request))
+            })
+            .into_iter()
+            .collect()
     };
     let task = match choices.as_slice() {
         [task] if !request.is_empty() => *task,
@@ -246,11 +308,6 @@ pub fn run_scripts(
                 format!("No script matches {request}").into()
             });
         }
-        [first, ..] if !find && !request.is_empty() => choices
-            .iter()
-            .copied()
-            .find(|task| task.name.starts_with(&request))
-            .unwrap_or(first),
         _ => {
             if !allow_picker {
                 return Err(
@@ -268,15 +325,7 @@ pub fn run_scripts(
                     }
                 })
                 .collect::<Vec<_>>();
-            let selection = picker::select(
-                if picker::zh() {
-                    "请选择要执行的脚本"
-                } else {
-                    "Select a script"
-                },
-                &labels,
-                false,
-            )?;
+            let selection = picker::select(prompt, &labels, false)?;
             let Some(&index) = selection.first() else {
                 return Ok(130);
             };
@@ -294,12 +343,49 @@ pub fn run_scripts(
     if !matches!(tool, "yarn" | "make") {
         child.push("run".into());
     }
+    let workspace_task = find && task.dir != workspace && matches!(tool, "pnpm" | "yarn");
+    if workspace_task {
+        if tool == "yarn" {
+            child.push("workspace".into());
+        } else {
+            child.push("--filter".into());
+        }
+        child.push(task.package.clone());
+    }
     child.push(task.name.clone());
-    if tool == "npm" && !args.is_empty() && args[0] != "--" {
+    if args.first().is_some_and(|arg| arg == "--") {
+        args.remove(0);
+    }
+    if tool == "npm" && !args.is_empty() {
         child.push("--".into());
     }
     child.extend(args);
-    run(tool, &child, &task.dir)
+    run(
+        tool,
+        &child,
+        if workspace_task { workspace } else { &task.dir },
+    )
+}
+
+fn legacy_script_match(name: &str, request: &str) -> bool {
+    name.char_indices().any(|(start, _)| {
+        let mut name = name[start..].chars();
+        request.chars().enumerate().all(|(index, needle)| {
+            if index == 0 {
+                name.next() == Some(needle)
+            } else {
+                for ch in name.by_ref() {
+                    if ch == needle {
+                        return true;
+                    }
+                    if !ch.is_ascii_alphanumeric() && !"_-$.:".contains(ch) {
+                        break;
+                    }
+                }
+                false
+            }
+        })
+    })
 }
 
 fn run_file(command: &str, cwd: &Path, request: &str, args: &[String]) -> Result<Option<i32>> {

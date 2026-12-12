@@ -230,7 +230,7 @@ esac"#,
         fs::create_dir_all(&child).unwrap();
         fs::write(
             root.join("package.json"),
-            r#"{"name":"root","scripts":{"preview":"echo ok"}}"#,
+            r#"{"name":"root","scripts":{"preview":"echo ok","dev:server":"echo server","dev":"echo dev"}}"#,
         )
         .unwrap();
         fs::write(
@@ -261,8 +261,15 @@ esac"#,
             )
         };
         assert!(run(&["prun", "prv", "--port", "3000"]).contains("run\npreview\n--port\n3000"));
-        assert!(run(&["pfind", "app", "bw"]).contains("packages/app\nrun\nbuild:web"));
-        assert!(run(&["pfind", "build:web"]).contains("packages/app\nrun\nbuild:web"));
+        assert!(run(&["pfind", "app", "bw"]).contains("run\n--filter\napp\nbuild:web"));
+        assert!(run(&["pfind", "build:web"]).contains("run\n--filter\napp\nbuild:web"));
+        assert!(run(&["prun", "d", "--args", "two words"])
+            .contains("run\ndev:server\n--args\ntwo words\n"));
+        assert!(
+            run(&["prun", "dev", "--args", "two words"]).contains("run\ndev\n--args\ntwo words\n")
+        );
+        assert!(run(&["pfind", "app", "bw", "--", "--args", "two words"])
+            .contains("run\n--filter\napp\nbuild:web\n--args\ntwo words\n"));
         assert!(!root.join("hint").exists());
         output(
             command(root, root)
