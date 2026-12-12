@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -106,10 +107,15 @@ def main():
             terminal.child.send_signal(signal.SIGHUP)
             terminal.read_until(b"\x1b[?1049l")
 
-        hook = subprocess.check_output(["node", repo / "prun.mjs", "--init", "bash"], env=test_env, text=True)
+        relocated = root.resolve() / "PI_BIN_PLACEHOLDER" / native.name
+        relocated.parent.mkdir()
+        shutil.copy2(native, relocated)
+        hook = subprocess.check_output([relocated, "prun", "--init", "bash"], env=test_env, text=True)
         shell = subprocess.check_output(
-            ["bash", "-O", "expand_aliases", "-c", 'alias pfind="echo alias-kept"\neval "$HOOK" && pfind'],
-            env={**test_env, "HOOK": hook}, text=True,
+            ["bash", "-O", "expand_aliases", "-c",
+             'alias pfind="echo alias-kept"\n'
+             'eval "$HOOK" && [[ "$__PRUN_NATIVE_BIN" == "$EXPECTED_NATIVE" ]] && pfind'],
+            env={**test_env, "HOOK": hook, "EXPECTED_NATIVE": str(relocated)}, text=True,
         )
         assert shell == "alias-kept\n"
 
