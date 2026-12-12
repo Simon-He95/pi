@@ -1,8 +1,8 @@
 use crossterm::{
     cursor::{MoveTo, Show},
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
-        KeyModifiers,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
     },
     execute, queue,
     style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
@@ -45,9 +45,7 @@ pub fn zh() -> bool {
 }
 
 pub fn score(option: &str, query: &str) -> Option<i64> {
-    query.split_whitespace().try_fold(0, |score, needle| {
-        match_word(option, needle, |_| {}).map(|weight| score + weight)
-    })
+    Mode::Script.matches(option, query, |_| {})
 }
 
 fn match_word(option: &str, needle: &str, mut mark: impl FnMut(usize)) -> Option<i64> {
@@ -89,10 +87,41 @@ fn match_word(option: &str, needle: &str, mut mark: impl FnMut(usize)) -> Option
     Some(score)
 }
 
-struct Screen;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Single,
+    Multiple,
+    Script,
+}
+
+impl Mode {
+    fn matches(self, label: &str, query: &str, mut mark: impl FnMut(usize)) -> Option<i64> {
+        if self == Self::Script {
+            return query.split_whitespace().try_fold(0, |score, word| {
+                match_word(label, word, &mut mark).map(|weight| score + weight)
+            });
+        }
+        let mut haystack = label.char_indices();
+        let mut end = 0;
+        let mut score = 0;
+        for ch in query.chars() {
+            let (position, _) = haystack.find(|(_, candidate)| *candidate == ch)?;
+            score += if position == end { 5 } else { 1 };
+            score -= position as i64;
+            end = position + ch.len_utf8();
+            mark(position);
+        }
+        Some(score)
+    }
+}
+
+struct Screen(bool);
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.0 {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+        }
         let _ = execute!(
             io::stdout(),
             DisableBracketedPaste,
@@ -106,7 +135,7 @@ impl Drop for Screen {
     }
 }
 
-pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Vec<usize>> {
+pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<usize>> {
     if options.is_empty() || !interactive() {
         return Ok(Vec::new());
     }
@@ -122,10 +151,19 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
     let searchable: Vec<_> = labels.iter().map(|label| label.to_lowercase()).collect();
     #[cfg(unix)]
     ACTIVE.store(true, Ordering::Relaxed);
-    let _screen = Screen;
+    let multiple = mode == Mode::Multiple;
+    let script = mode == Mode::Script;
+    let mouse = script && !crate::history::enabled("CCOMMAND_NO_MOUSE");
+    let _screen = Screen(mouse);
     terminal::enable_raw_mode()?;
     let mut out = io::stdout().lock();
     execute!(out, EnterAlternateScreen, Show)?;
+    if mouse {
+        match execute!(out, EnableMouseCapture) {
+            Err(error) if error.kind() != io::ErrorKind::Unsupported => return Err(error),
+            _ => {}
+        }
+    }
     match execute!(out, EnableBracketedPaste) {
         Err(error) if error.kind() != io::ErrorKind::Unsupported => return Err(error),
         _ => {}
@@ -165,6 +203,13 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                     }
                 }),
         );
+        if matches.is_empty() && limit > 0 {
+            rows.push(if zh() {
+                "  没有匹配项".into()
+            } else {
+                "  No matches".into()
+            });
+        }
         rows.resize(usize::from(height), String::new());
         if let Some(footer) = rows.last_mut() {
             *footer = if multiple && zh() {
@@ -212,9 +257,9 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
             if colors && !lower_query.trim().is_empty() && y >= 2 && y + 1 < usize::from(height) {
                 if let Some(&id) = matches.get(offset + y - 2) {
                     let mut matched = Vec::new();
-                    for word in lower_query.split_whitespace() {
-                        match_word(&searchable[id], word, |position| matched.push(position));
-                    }
+                    mode.matches(&searchable[id], &lower_query, |position| {
+                        matched.push(position)
+                    });
                     matched.sort_unstable();
                     matched.dedup();
                     let prefix = if multiple {
@@ -326,12 +371,19 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                 queue!(out, Clear(ClearType::All))?;
                 previous.clear();
             }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => cursor = cursor.saturating_sub(1),
+                MouseEventKind::ScrollDown => {
+                    cursor = (cursor + 1).min(matches.len().saturating_sub(1))
+                }
+                _ => {}
+            },
             Event::Paste(paste) => {
                 let pasted: Vec<_> = paste.chars().filter(|ch| !ch.is_control()).collect();
                 let count = pasted.len();
                 query.splice(input_cursor..input_cursor, pasted);
                 input_cursor += count;
-                refilter(&searchable, &query, &mut matches);
+                refilter(&searchable, &query, &mut matches, mode);
                 cursor = 0;
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
@@ -342,11 +394,14 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                 {
                     query.clear();
                     input_cursor = 0;
-                    refilter(&searchable, &query, &mut matches);
+                    refilter(&searchable, &query, &mut matches, mode);
                     cursor = 0;
                 }
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(Vec::new());
+                }
+                KeyCode::Enter if script && matches.is_empty() => {
+                    write!(out, "\x07")?;
                 }
                 KeyCode::Enter => {
                     if multiple && selected.iter().any(|&on| on) {
@@ -373,12 +428,14 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                     if let Some(&id) = matches.get(cursor) {
                         query = labels[id].chars().collect();
                         input_cursor = query.len();
-                        refilter(&searchable, &query, &mut matches);
+                        refilter(&searchable, &query, &mut matches, mode);
                         cursor = 0;
                     }
                 }
                 KeyCode::Left => input_cursor = input_cursor.saturating_sub(1),
                 KeyCode::Right => input_cursor = (input_cursor + 1).min(query.len()),
+                KeyCode::Home if script => cursor = 0,
+                KeyCode::End if script => cursor = matches.len().saturating_sub(1),
                 KeyCode::Home => input_cursor = 0,
                 KeyCode::End => input_cursor = query.len(),
                 KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -394,18 +451,18 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                 {
                     query.insert(input_cursor, ch);
                     input_cursor += 1;
-                    refilter(&searchable, &query, &mut matches);
+                    refilter(&searchable, &query, &mut matches, mode);
                     cursor = 0;
                 }
                 KeyCode::Backspace if input_cursor > 0 => {
                     input_cursor -= 1;
                     query.remove(input_cursor);
-                    refilter(&searchable, &query, &mut matches);
+                    refilter(&searchable, &query, &mut matches, mode);
                     cursor = 0;
                 }
                 KeyCode::Delete if input_cursor < query.len() => {
                     query.remove(input_cursor);
-                    refilter(&searchable, &query, &mut matches);
+                    refilter(&searchable, &query, &mut matches, mode);
                     cursor = 0;
                 }
                 _ => {}
@@ -415,12 +472,12 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
     }
 }
 
-fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>) {
+fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>, mode: Mode) {
     let query = query.iter().collect::<String>().to_lowercase();
     let mut ranked: Vec<_> = labels
         .iter()
         .enumerate()
-        .filter_map(|(id, label)| score(label, &query).map(|score| (score, id)))
+        .filter_map(|(id, label)| mode.matches(label, &query, |_| {}).map(|score| (score, id)))
         .collect();
     ranked.sort_unstable_by_key(|&(score, id)| (std::cmp::Reverse(score), id));
     matches.clear();

@@ -248,7 +248,7 @@ pub fn run_scripts(
             } else {
                 "Select a workspace package"
             };
-            let selected = picker::select(prompt, &labels, false)?;
+            let selected = picker::select(prompt, &labels, picker::Mode::Script)?;
             let Some(&index) = selected.first() else {
                 return Ok(130);
             };
@@ -325,7 +325,7 @@ pub fn run_scripts(
                     }
                 })
                 .collect::<Vec<_>>();
-            let selection = picker::select(prompt, &labels, false)?;
+            let selection = picker::select(prompt, &labels, picker::Mode::Script)?;
             let Some(&index) = selection.first() else {
                 return Ok(130);
             };

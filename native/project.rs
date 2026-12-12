@@ -218,7 +218,7 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
             } else {
                 "Choose a package manager for this workspace"
             };
-            selection = picker::select(prompt, &labels, false)?
+            selection = picker::select(prompt, &labels, picker::Mode::Single)?
                 .first()
                 .map(|&index| candidates[index].0.into());
         }

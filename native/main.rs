@@ -308,7 +308,15 @@ fn dependencies(
             (_, true) => "请选择要卸载的依赖",
             _ => "Select a dependency to remove",
         };
-        for index in picker::select(prompt, &labels, command == "pil")? {
+        for index in picker::select(
+            prompt,
+            &labels,
+            if command == "pil" {
+                picker::Mode::Multiple
+            } else {
+                picker::Mode::Single
+            },
+        )? {
             let (name, _, dev) = dependencies[index];
             args.push(name.clone());
             chosen.push(dev);

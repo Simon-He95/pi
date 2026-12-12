@@ -67,7 +67,7 @@ def main():
             "PI_AUTO_INIT": "1", "PI_NO_AUTO_INIT": "1",
             "XDG_CONFIG_HOME": str(root / "config"),
         }
-        for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT", "NO_COLOR"):
+        for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT", "NO_COLOR", "CCOMMAND_NO_MOUSE"):
             test_env.pop(name, None)
         package = {
             "name": "terminal-smoke",
@@ -102,6 +102,16 @@ def main():
             assert b"omega-started" not in redraw
             terminal.send(b"\r")
             terminal.read_until(b"terminal-selection-ok\r\n")
+
+        with Terminal(["node", repo / "prun.mjs"], root, test_env, status=130) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.send(b"\x1b[<65;5;5M")
+            terminal.read_until("› 中文-task".encode())
+            terminal.send(b"zzzz")
+            terminal.read_until(b"No matches")
+            terminal.send(b"\r")
+            terminal.read_until(b"\x07")
+            terminal.send(b"\x03")
 
         with Terminal(["node", repo / "pfind.mjs"], root, {**test_env, "PI_NO_AUTO_INIT": "0"}, status=130) as terminal:
             terminal.read_until(b"Esc Cancel")
@@ -159,7 +169,7 @@ def main():
         with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
             terminal.read_until(b"Esc Cancel")
             terminal.send(b"bun")
-            terminal.read_until(b"1/2")
+            terminal.read_until(b"> bun")
             terminal.send(b"\r")
         data = json.loads((root / "config/pi/workspace-tools.json").read_text())
         assert next(iter(data["workspaces"].values())) == "bun"
