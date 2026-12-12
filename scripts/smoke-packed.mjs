@@ -98,7 +98,7 @@ try {
   mkdirSync(nodeProject)
   writeFileSync(
     join(nodeProject, 'package.json'),
-    '{"name":"node-project","version":"0.0.0","scripts":{"dev":"node -e \\"console.log(1)\\""}}\n',
+    '{"name":"node-project","version":"0.0.0","workspaces":["packages/*"],"scripts":{"dev":"node -e \\"console.log(1)\\""}}\n',
   )
   writeFileSync(join(nodeProject, 'package-lock.json'), '')
 
@@ -112,6 +112,20 @@ try {
       PI_NO_AUTO_INIT: '1',
     },
   )
+
+  for (const [name, scripts] of [
+    ['app', { build: 'node check-args.cjs' }],
+    ['build-tools', { test: 'node -e "process.exit(99)"' }],
+  ]) {
+    const workspace = join(nodeProject, 'packages', name)
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(workspace, 'package.json'), JSON.stringify({ name, scripts }))
+  }
+  writeFileSync(join(nodeProject, 'packages', 'app', 'check-args.cjs'), 'require(\'node:assert/strict\').deepEqual(process.argv.slice(2), [\'--args\', \'two words\'])\n')
+  run(nodeBin, [join(installed, 'pfind.mjs'), 'build', '--args', 'two words'], nodeProject, {
+    CCOMMAND_NO_HISTORY: '1',
+    PI_NO_AUTO_INIT: '1',
+  })
 
   run(nodeBin, [
     '--input-type=module',
