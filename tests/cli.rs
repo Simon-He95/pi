@@ -655,6 +655,37 @@ esac"#,
     }
 
     #[test]
+    fn dispatches_to_the_nearest_go_or_rust_project() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let go = root.join("go-app");
+        let crate_dir = go.join("rust-crate");
+        let deep = crate_dir.join("src/nested");
+        let go_child = crate_dir.join("go-child");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&go_child).unwrap();
+        fs::write(go.join("go.mod"), "").unwrap();
+        fs::write(crate_dir.join("Cargo.toml"), "").unwrap();
+        fs::write(go_child.join("go.mod"), "").unwrap();
+        fs::write(go_child.join("Cargo.toml"), "").unwrap();
+        fake(root, "go", "printf '<go:%s>\\n' \"$@\"");
+        fake(root, "cargo", "printf '<cargo:%s>\\n' \"$@\"");
+        let run = |cwd, args: &[&str]| output(command(root, cwd).args(args).output().unwrap());
+        assert_eq!(
+            run(&crate_dir, &["pbuild", "--release"]),
+            "<cargo:build>\n<cargo:--release>\n"
+        );
+        assert_eq!(
+            run(&deep, &["prun", "--", "two words"]),
+            "<cargo:run>\n<cargo:-->\n<cargo:two words>\n"
+        );
+        assert_eq!(
+            run(&go_child, &["pbuild", "./..."]),
+            "<go:build>\n<go:./...>\n"
+        );
+    }
+
+    #[test]
     fn dispatches_go_rust_and_python_without_a_node_package() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();

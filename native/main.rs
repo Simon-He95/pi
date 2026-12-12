@@ -259,7 +259,16 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
         return Ok(0);
     }
     if package_root.is_none() {
-        if cwd.join("main.go").is_file() || project::ancestor(&cwd, "go.mod").is_some() {
+        let tool = cwd.ancestors().find_map(|dir| {
+            if dir.join("go.mod").is_file() || (dir == cwd && dir.join("main.go").is_file()) {
+                Some("go")
+            } else if dir.join("Cargo.toml").is_file() {
+                Some("cargo")
+            } else {
+                None
+            }
+        });
+        if tool == Some("go") {
             let prefix = match command {
                 "pi" if args.is_empty() => vec!["mod", "tidy"],
                 "pi" => vec!["get"],
@@ -293,7 +302,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
             return run("go", &child, &cwd);
         }
         let mut cargo_dir = cwd.clone();
-        let cargo = project::ancestor(&cwd, "Cargo.toml").is_some()
+        let cargo = tool == Some("cargo")
             || args.first().is_some_and(|path| {
                 let path = cwd.join(path);
                 if path.join("Cargo.toml").is_file() {
