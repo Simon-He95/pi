@@ -510,6 +510,85 @@ esac"#,
     }
 
     #[test]
+    fn pfind_respects_declared_workspace_boundaries_and_relative_patterns() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"root","scripts":{"root:only":"echo ok"}}"#,
+        )
+        .unwrap();
+        for (directory, name, script) in [
+            ("packages/app", "app", "start:app"),
+            ("packages/worker", "worker", "start:worker"),
+            ("packages/example", "example", "start:example"),
+            ("vendor/standalone", "standalone", "start:outside"),
+        ] {
+            let package = root.join(directory);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(
+                package.join("package.json"),
+                json!({"name":name,"scripts":{(script):"echo ok"}}).to_string(),
+            )
+            .unwrap();
+        }
+        fake(root, "pnpm", "printf '<%s>\\n' \"$@\"");
+        fake(root, "yarn", "printf '<%s>\\n' \"$@\"");
+        let run = |script| {
+            command(root, root)
+                .args(["pfind", script])
+                .output()
+                .unwrap()
+        };
+        let workspace = root.join("pnpm-workspace.yaml");
+        fs::write(
+            &workspace,
+            "packages: ['!./packages/example', './packages/*']",
+        )
+        .unwrap();
+        assert_eq!(
+            output(run("start:app")),
+            "<run>\n<--filter>\n<app>\n<start:app>\n"
+        );
+        for script in ["start:example", "start:outside"] {
+            assert!(!run(script).status.success());
+        }
+        let sibling = command(root, &root.join("packages/worker"))
+            .args(["pfind", "start:app"])
+            .output()
+            .unwrap();
+        assert_eq!(output(sibling), "<run>\n<--filter>\n<app>\n<start:app>\n");
+        fs::write(
+            &workspace,
+            "packages: ['./packages/+(app|worker)', '!./packages/!(app)']",
+        )
+        .unwrap();
+        assert_eq!(
+            output(run("start:app")),
+            "<run>\n<--filter>\n<app>\n<start:app>\n"
+        );
+        assert!(!run("start:worker").status.success());
+        fs::write(&workspace, "packages:").unwrap();
+        assert!(!run("start:outside").status.success());
+        assert!(run("root:only").status.success());
+
+        fs::remove_file(workspace).unwrap();
+        fs::write(root.join("yarn.lock"), "").unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"root","workspaces":{"packages":["./packages/*","!./packages/example"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            output(run("start:app")),
+            "<workspace>\n<app>\n<start:app>\n"
+        );
+        for script in ["start:example", "start:outside"] {
+            assert!(!run(script).status.success());
+        }
+    }
+
+    #[test]
     fn writes_replayable_fish_and_powershell_history() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();

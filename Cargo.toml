@@ -11,7 +11,7 @@ path = "native/main.rs"
 [dependencies]
 crossterm = "0.28"
 dirs = "6"
-globwalk = "0.9"
+farmfe_ecosystem_glob = "0.1"
 serde_json = { version = "1", features = [ "preserve_order" ] }
 serde_yaml = "0.9"
 tempfile = "3"

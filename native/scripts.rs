@@ -30,45 +30,61 @@ fn manifests(root: &Path, tool: &str) -> Vec<PathBuf> {
     };
     let mut files = vec![root.join("package.json")];
     if let Some(patterns) = patterns {
-        let mut patterns: Vec<_> = patterns
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|pattern| format!("{}/package.json", pattern.trim_end_matches('/')))
-            .collect();
-        patterns.sort_by_key(|pattern| pattern.starts_with('!'));
-        patterns.push("!**/node_modules/".into());
-        patterns.push("!**/.git/".into());
-        if let Ok(walker) = globwalk::GlobWalkerBuilder::from_patterns(root, &patterns)
-            .file_type(globwalk::FileType::FILE)
-            .build()
-        {
-            files.extend(
-                walker
-                    .filter_map(|entry| entry.ok())
-                    .map(|entry| entry.into_path()),
-            );
+        let options = farmfe_ecosystem_glob::CompileOptions {
+            dot: true,
+            nonegate: true,
+            ..Default::default()
+        };
+        let (mut includes, mut excludes) = (Vec::new(), Vec::new());
+        for pattern in patterns.iter().filter_map(Value::as_str) {
+            let (pattern, matchers) = match pattern
+                .strip_prefix('!')
+                .filter(|rest| !rest.starts_with('('))
+            {
+                Some(pattern) => (pattern, &mut excludes),
+                None => (pattern, &mut includes),
+            };
+            let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+            if let Ok(matcher) = farmfe_ecosystem_glob::compile_matcher(pattern, &options) {
+                matchers.push(matcher);
+            }
         }
-    } else {
-        files.extend(
-            files_below(root)
-                .filter(|path| path.file_name().is_some_and(|name| name == "package.json")),
-        );
+        if !includes.is_empty() {
+            files.extend(files_below(root, &["node_modules", ".git"]).filter(|path| {
+                if !path.file_name().is_some_and(|name| name == "package.json") {
+                    return false;
+                }
+                let relative = path.parent().unwrap().strip_prefix(root).unwrap();
+                let relative = relative
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                includes
+                    .iter()
+                    .any(|pattern| pattern.is_match(&relative).unwrap_or(false))
+                    && !excludes
+                        .iter()
+                        .any(|pattern| pattern.is_match(&relative).unwrap_or(false))
+            }));
+        }
     }
     files.sort();
     files.dedup();
     files
 }
 
-fn files_below(root: &Path) -> impl Iterator<Item = PathBuf> {
+fn files_below<'a>(
+    root: &Path,
+    excluded_dirs: &'a [&'a str],
+) -> impl Iterator<Item = PathBuf> + 'a {
     WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
             entry.depth() == 0
-                || !matches!(
-                    entry.file_name().to_str(),
-                    Some("node_modules" | ".git" | "target" | ".venv" | "__pycache__")
-                )
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| excluded_dirs.contains(&name))
         })
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_file())
@@ -115,7 +131,11 @@ pub fn language_file(root: &Path, name: &str, extension: &str) -> Option<PathBuf
     }
     let file = format!("{name}.{extension}");
     let main = Path::new(name).join(format!("main.{extension}"));
-    files_below(root).find(|path| {
+    files_below(
+        root,
+        &["node_modules", ".git", "target", ".venv", "__pycache__"],
+    )
+    .find(|path| {
         path.ends_with(&file)
             || path.ends_with(&main)
             || (path.ends_with(name) && path.extension().is_some_and(|suffix| suffix == extension))
@@ -148,7 +168,7 @@ pub fn run_scripts(
                     .is_some_and(|data| !data["workspaces"].is_null())
         })
         .unwrap_or(root);
-    let detected = project::detected(cwd);
+    let detected = project::detected(if find { workspace } else { cwd });
     let tool = detected.as_str();
     let mut tasks = load_tasks(if find && root.join("package.json").is_file() {
         manifests(workspace, tool)
