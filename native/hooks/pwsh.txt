@@ -8,7 +8,7 @@ function global:prun {
   $native = PI_NATIVE_PLACEHOLDER
   $command = $script:__prun_bin[0]
   $extra = @()
-  if ($native -and (Test-Path -LiteralPath $native -PathType Leaf)) {
+  if ($native -and [IO.File]::Exists($native)) {
     $command = $native
     $extra = @('prun')
   } else {
