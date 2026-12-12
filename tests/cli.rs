@@ -534,6 +534,7 @@ esac"#,
         for (directory, name, script) in [
             ("packages/app", "app", "start:app"),
             ("packages/worker", "worker", "start:worker"),
+            ("packages/app/tools", "nested-tools", "start:tools"),
             ("packages/example", "example", "start:example"),
             ("vendor/standalone", "standalone", "start:outside"),
         ] {
@@ -566,6 +567,21 @@ esac"#,
         for script in ["start:example", "start:outside"] {
             assert!(!run(script).status.success());
         }
+        assert!(!run("start:tools").status.success());
+        fs::write(&workspace, "packages: ['packages/*', 'packages/app/**']").unwrap();
+        assert_eq!(
+            output(run("start:tools")),
+            "<run>\n<--filter>\n<nested-tools>\n<start:tools>\n"
+        );
+        std::os::unix::fs::symlink(root.join("vendor/standalone"), root.join("packages/linked"))
+            .unwrap();
+        fs::write(&workspace, "packages: ['packages/linked']").unwrap();
+        assert!(!run("start:outside").status.success());
+        fs::write(
+            &workspace,
+            "packages: ['!./packages/example', './packages/*']",
+        )
+        .unwrap();
         let sibling = command(root, &root.join("packages/worker"))
             .args(["pfind", "start:app"])
             .output()

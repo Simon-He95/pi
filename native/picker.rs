@@ -151,25 +151,58 @@ impl Drop for Screen {
     }
 }
 
+fn clean_label(label: &str) -> Cow<'_, str> {
+    if label.chars().any(char::is_control) {
+        Cow::Owned(label.chars().filter(|ch| !ch.is_control()).collect())
+    } else {
+        Cow::Borrowed(label)
+    }
+}
+
 pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<usize>> {
-    if options.is_empty() || !interactive() {
+    let labels = options
+        .iter()
+        .map(|label| clean_label(label))
+        .collect::<Vec<_>>();
+    select_labels(prompt, &labels, None, mode)
+}
+
+pub fn select_scripts(prompt: &str, options: &[(&str, &str)]) -> io::Result<Vec<usize>> {
+    let mut labels = Vec::with_capacity(options.len());
+    let mut splits = Vec::with_capacity(options.len());
+    for (name, command) in options {
+        let name = clean_label(name);
+        // Keep multiline package scripts on a single preview line.
+        let command = if command.contains(['\r', '\n', '\t']) {
+            Cow::Owned(command.replace(['\r', '\n', '\t'], " "))
+        } else {
+            Cow::Borrowed(*command)
+        };
+        let command = clean_label(&command);
+        splits.push(name.len());
+        labels.push(Cow::Owned(format!("{name} {command}")));
+    }
+    select_labels(prompt, &labels, Some(&splits), Mode::Script)
+}
+
+#[derive(PartialEq)]
+struct Paint {
+    text: String,
+    highlighted: Vec<usize>,
+    foreground: Color,
+    background: Color,
+    bold: bool,
+}
+
+fn select_labels(
+    prompt: &str,
+    labels: &[Cow<'_, str>],
+    splits: Option<&[usize]>,
+    mode: Mode,
+) -> io::Result<Vec<usize>> {
+    if labels.is_empty() || !interactive() {
         return Ok(Vec::new());
     }
-    let labels: Vec<_> = options
-        .iter()
-        .map(|label| {
-            if label.chars().any(char::is_control) {
-                Cow::Owned(
-                    label
-                        .chars()
-                        .filter(|ch| !ch.is_control())
-                        .collect::<String>(),
-                )
-            } else {
-                Cow::Borrowed(label.as_str())
-            }
-        })
-        .collect();
     let searchable: Vec<_> = labels
         .iter()
         .map(|label| {
@@ -219,13 +252,13 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
     }
     let mut query = Vec::<char>::new();
     let mut input_cursor = 0;
-    let mut selected = vec![false; options.len()];
-    let mut matches: Vec<_> = (0..options.len()).collect();
+    let mut selected = vec![false; labels.len()];
+    let mut matches: Vec<_> = (0..labels.len()).collect();
     let mut ranked = Vec::new();
     let mut last_query = String::new();
     let mut cursor = 0usize;
     let mut offset = 0usize;
-    let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut previous: Vec<Paint> = Vec::new();
     let mut previous_size = None;
     let colors = std::env::var_os("NO_COLOR").is_none();
     #[cfg(unix)]
@@ -239,32 +272,37 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             queue!(out, Clear(ClearType::All))?;
             previous.clear();
         }
-        let limit = usize::from(height.saturating_sub(3));
+        let option_rows = usize::from(height.saturating_sub(3));
+        let paired = splits.is_some() && option_rows >= 2;
+        let limit = if paired { option_rows / 2 } else { option_rows };
         if limit > 0 {
             offset = offset.min(cursor).max((cursor + 1).saturating_sub(limit));
         }
         let input: String = query.iter().collect();
         let mut rows = vec![prompt.to_owned(), format!("> {input}")];
-        rows.extend(
-            matches
-                .iter()
-                .enumerate()
-                .skip(offset)
-                .take(limit)
-                .map(|(line, &id)| {
-                    let marker = if cursor == line { '›' } else { ' ' };
-                    if multiple {
-                        format!(
-                            "{marker} [{}] {}",
-                            if selected[id] { 'x' } else { ' ' },
-                            labels[id]
-                        )
-                    } else {
-                        format!("{marker} {}", labels[id])
-                    }
-                }),
-        );
-        if matches.is_empty() && limit > 0 {
+        // Associate physical lines with their searchable fragment and its indentation.
+        let mut sources = vec![None, None];
+        for (line, &id) in matches.iter().enumerate().skip(offset).take(limit) {
+            let active = cursor == line;
+            let marker = if active { '›' } else { ' ' };
+            let prefix = if multiple {
+                format!("{marker} [{}] ", if selected[id] { 'x' } else { ' ' })
+            } else {
+                format!("{marker} ")
+            };
+            let label = labels[id].as_ref();
+            if let Some(splits) = splits.filter(|_| paired) {
+                let split = splits[id];
+                rows.push(format!("{prefix}{}", &label[..split]));
+                sources.push(Some((id, 0, split, prefix.len(), active)));
+                rows.push(format!("  {}", &label[split + 1..]));
+                sources.push(Some((id, split + 1, label.len(), 2, active)));
+            } else {
+                rows.push(format!("{prefix}{label}"));
+                sources.push(Some((id, 0, label.len(), prefix.len(), active)));
+            }
+        }
+        if matches.is_empty() && option_rows > 0 {
             rows.push(if zh() {
                 "  没有匹配项".into()
             } else {
@@ -277,32 +315,33 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 format!(
                     "{}/{}  ↑↓ 移动 · 空格选择 · Enter 确认 · Esc 取消",
                     matches.len(),
-                    options.len()
+                    labels.len()
                 )
             } else if zh() {
                 format!(
                     "{}/{}  ↑↓ 移动 · Enter 确认 · Esc 取消",
                     matches.len(),
-                    options.len()
+                    labels.len()
                 )
             } else if multiple {
                 format!(
                     "{}/{}  ↑↓ Move · Space Select · Enter Confirm · Esc Cancel",
                     matches.len(),
-                    options.len()
+                    labels.len()
                 )
             } else {
                 format!(
                     "{}/{}  ↑↓ Move · Enter Confirm · Esc Cancel",
                     matches.len(),
-                    options.len()
+                    labels.len()
                 )
             };
         }
-        let mut color = Color::Reset;
         let lower_query = last_query.as_str();
-        let mut marks = Vec::with_capacity(rows.len());
-        for (y, row) in rows.iter_mut().enumerate() {
+        let warm = splits.is_some();
+        let accent = Color::AnsiValue(if warm { 179 } else { 37 });
+        let mut frame = Vec::with_capacity(rows.len());
+        for (y, mut row) in rows.into_iter().enumerate() {
             let mut remaining = usize::from(width.saturating_sub(1));
             let mut end = 0;
             for (index, ch) in row.char_indices() {
@@ -314,100 +353,131 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 end = index + ch.len_utf8();
             }
             row.truncate(end);
+            let source = sources
+                .get(y)
+                .and_then(|source| *source)
+                .filter(|_| y + 1 < usize::from(height));
             let mut highlighted = Vec::new();
-            if colors && !lower_query.trim().is_empty() && y >= 2 && y + 1 < usize::from(height) {
-                if let Some(&id) = matches.get(offset + y - 2) {
+            let mut foreground = if colors && y == 1 {
+                accent
+            } else {
+                Color::Reset
+            };
+            let mut background = Color::Reset;
+            let mut bold = colors && warm && y == 0;
+            if let Some((id, from, to, prefix, active)) = source {
+                if colors && warm {
+                    if active {
+                        background = Color::AnsiValue(235);
+                        foreground = Color::AnsiValue(if from == 0 { 230 } else { 250 });
+                    } else if from != 0 {
+                        foreground = Color::DarkGrey;
+                    }
+                    bold = from == 0;
+                }
+                if colors && !lower_query.trim().is_empty() {
                     let mut matched = Vec::new();
                     mode.matches(&searchable[id], lower_query, |position| {
                         matched.push(position)
                     });
                     matched.sort_unstable();
                     matched.dedup();
-                    let prefix = if multiple {
-                        "› [ ] ".len()
-                    } else {
-                        "› ".len()
-                    };
-                    let prefix = if row.starts_with('›') {
-                        prefix
-                    } else {
-                        prefix - 2
-                    };
                     let mut lower_offset = 0;
-                    let mut matches = matched.into_iter().peekable();
+                    let mut matching = matched.into_iter().peekable();
                     for (position, ch) in labels[id].char_indices() {
-                        if prefix + position >= row.len() {
+                        if position >= to
+                            || (position >= from && prefix + position - from >= row.len())
+                        {
                             break;
                         }
                         let end =
                             lower_offset + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-                        if matches.peek().is_some_and(|&offset| offset < end) {
-                            highlighted.push(prefix + position);
-                            while matches.peek().is_some_and(|&offset| offset < end) {
-                                matches.next();
+                        if matching.peek().is_some_and(|&offset| offset < end) {
+                            if position >= from {
+                                highlighted.push(prefix + position - from);
+                            }
+                            while matching.peek().is_some_and(|&offset| offset < end) {
+                                matching.next();
                             }
                         }
                         lower_offset = end;
                     }
                 }
             }
+            let paint = Paint {
+                text: row,
+                highlighted,
+                foreground,
+                background,
+                bold,
+            };
             let old = previous.get(y);
-            let old_text = old.map_or("", |(text, _)| text.as_str());
-            if old_text != row || old.is_some_and(|(_, marks)| *marks != highlighted) {
-                let next_color = if colors && y == 1 {
-                    Color::AnsiValue(37)
-                } else {
-                    Color::Reset
-                };
-                if color != next_color {
-                    queue!(out, SetForegroundColor(next_color))?;
-                    color = next_color;
-                }
+            if old != Some(&paint) && (old.is_some() || !paint.text.is_empty()) {
                 queue!(out, MoveTo(0, y as u16))?;
+                if colors {
+                    if foreground != Color::Reset {
+                        queue!(out, SetForegroundColor(foreground))?;
+                    }
+                    if background != Color::Reset {
+                        queue!(out, SetBackgroundColor(background))?;
+                    }
+                    if bold {
+                        queue!(out, SetAttribute(Attribute::Bold))?;
+                    }
+                }
                 let mut start = 0;
-                if colors && row.starts_with("› ") {
+                if colors && paint.text.starts_with("› ") {
                     queue!(
                         out,
-                        SetForegroundColor(Color::AnsiValue(37)),
+                        SetForegroundColor(accent),
                         Print("› "),
-                        SetForegroundColor(next_color)
+                        SetForegroundColor(foreground)
                     )?;
                     start = "› ".len();
                 }
-                let mut next = highlighted.iter().copied().peekable();
+                let mut next = paint.highlighted.iter().copied().peekable();
                 while let Some(index) = next.next() {
-                    let mut end = index + row[index..].chars().next().unwrap().len_utf8();
+                    let mut end = index + paint.text[index..].chars().next().unwrap().len_utf8();
                     while next.peek() == Some(&end) {
                         next.next();
-                        end += row[end..].chars().next().unwrap().len_utf8();
+                        end += paint.text[end..].chars().next().unwrap().len_utf8();
                     }
                     queue!(
                         out,
-                        Print(&row[start..index]),
-                        SetBackgroundColor(Color::AnsiValue(23)),
-                        SetForegroundColor(Color::AnsiValue(255)),
+                        Print(&paint.text[start..index]),
+                        SetBackgroundColor(Color::AnsiValue(if warm { 94 } else { 23 })),
+                        SetForegroundColor(Color::AnsiValue(if warm { 223 } else { 255 })),
                         SetAttribute(Attribute::Bold),
-                        Print(&row[index..end]),
-                        SetAttribute(Attribute::NormalIntensity),
-                        SetBackgroundColor(Color::Reset),
-                        SetForegroundColor(next_color)
+                        Print(&paint.text[index..end]),
+                        SetAttribute(if bold {
+                            Attribute::Bold
+                        } else {
+                            Attribute::NormalIntensity
+                        }),
+                        SetBackgroundColor(background),
+                        SetForegroundColor(foreground)
                     )?;
                     start = end;
                 }
-                queue!(out, Print(&row[start..]))?;
-                if old_text
-                    .chars()
-                    .map(|ch| ch.width().unwrap_or(0))
-                    .sum::<usize>()
-                    > usize::from(width.saturating_sub(1)) - remaining
+                queue!(out, Print(&paint.text[start..]))?;
+                if background != Color::Reset
+                    || old.is_some_and(|old| {
+                        old.background != Color::Reset
+                            || old
+                                .text
+                                .chars()
+                                .map(|ch| ch.width().unwrap_or(0))
+                                .sum::<usize>()
+                                > usize::from(width.saturating_sub(1)) - remaining
+                    })
                 {
                     queue!(out, Clear(ClearType::UntilNewLine))?;
                 }
+                if foreground != Color::Reset || background != Color::Reset || bold {
+                    queue!(out, SetAttribute(Attribute::Reset))?;
+                }
             }
-            marks.push(highlighted);
-        }
-        if color != Color::Reset {
-            queue!(out, ResetColor)?;
+            frame.push(paint);
         }
         if height > 2 {
             let column = 2 + query[..input_cursor]
@@ -420,7 +490,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             )?;
         }
         out.flush()?;
-        previous = rows.into_iter().zip(marks).collect();
+        previous = frame;
 
         #[cfg(unix)]
         if !reader_ready {

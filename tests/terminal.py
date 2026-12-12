@@ -126,8 +126,8 @@ def main():
             terminal.read_until(b"\x1b[12;1H3/3")
             terminal.send("\x1b[200~中文\x1b[201~".encode())
             redraw = terminal.read_until(b"1/3")
-            assert b"\x1b[48;5;23m\x1b[38;5;255m\x1b[1m" + "中文".encode() in redraw
-            assert b"\x1b[22m\x1b[49m\x1b[39m-task" in redraw
+            assert b"\x1b[48;5;94m\x1b[38;5;223m\x1b[1m" + "中文".encode() in redraw
+            assert b"\x1b[48;5;235m\x1b[38;5;230m-task" in redraw
             assert b"omega-started" not in redraw
             terminal.send(b"\r")
             terminal.read_until(b"terminal-selection-ok\r\n")
@@ -137,17 +137,31 @@ def main():
             terminal.send("中文".encode())
             redraw = terminal.read_until(b"1/3")
             assert "› 中文-task".encode() in redraw
-            assert b"\x1b[48;5;23m" not in redraw
+            assert b"\x1b[48;5;94m" not in redraw
             terminal.send(b"\x03")
 
         with Terminal(["node", repo / "prun.mjs"], root, test_env, status=130) as terminal:
             terminal.read_until(b"Esc Cancel")
             terminal.send(b"\x1b[<65;5;5M")
-            terminal.read_until(b"\x1b[39m" + "中文-task".encode())
+            terminal.read_until(b"\x1b[38;5;230m" + "中文-task".encode())
             terminal.send(b"zzzz")
             terminal.read_until(b"No matches")
             terminal.send(b"\r")
             terminal.read_until(b"\x07")
+            terminal.send(b"\x03")
+
+        with Terminal([native, "prun"], root, test_env, status=130) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.send(b"\x1b[200~omega-started\x1b[201~")
+            frame = terminal.read_until(b"1/3")
+            assert b"\x1b[48;5;94m\x1b[38;5;223m\x1b[1momega-started" in frame
+            terminal.send(b"\x15")
+            terminal.read_until(b"3/3")
+            terminal.resize(4, 32)
+            terminal.child.send_signal(signal.SIGWINCH)
+            terminal.read_until(b"\x1b[4;1H3/3")
+            terminal.send(b"\x1b[B")
+            terminal.read_until(b"\x1b[38;5;230m" + "中文-task".encode())
             terminal.send(b"\x03")
 
         with Terminal(["node", repo / "pfind.mjs"], root, {**test_env, "PI_NO_AUTO_INIT": "0"}, status=130) as terminal:
@@ -195,9 +209,12 @@ printf '%s\\n' "$*" >> installs
         history_env.update({"CCOMMAND_DIRECT_HISTORY": "1", "HISTFILE": str(direct)})
         history_env.pop("HISTTIMEFORMAT", None)
         with Terminal(["node", repo / "pfind.mjs", "--args", "two words"], root, history_env) as terminal:
-            terminal.read_until(b"Select a workspace package")
+            terminal.read_until(b"1/1")
             terminal.send(b"\r")
-            terminal.read_until(b"Select a script")
+            frame = terminal.read_until(b"2/2")
+            assert frame.count(b"@sample/web") == 1
+            assert b"Select a script" in frame
+            assert b"\x1b[4;1H" in frame and b"  echo dev" in frame
             terminal.send(b"\r")
         assert (root / "child-argv").read_text().splitlines() == [
             "<run>", "<--filter>", "<@sample/web>", "<dev>", "<--args>", "<two words>",
