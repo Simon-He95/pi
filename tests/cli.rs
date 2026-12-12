@@ -196,11 +196,19 @@ mod unix {
     }
 
     #[test]
-    fn latest_groups_finish_and_record_history_before_failed_install() {
+    fn latest_groups_run_in_order_and_record_history_before_failed_install() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         fs::write(root.join("package.json"), "{}").unwrap();
-        fake(root, "npm", "test -s \"$CCOMMAND_HISTORY_HINT\" || exit 99\ncase \"$2\" in slow@latest) sleep 1; printf '%s\\n' \"$@\";; fast@latest) printf '%s\\n' \"$@\"; exit 12;; esac");
+        fake(
+            root,
+            "npm",
+            r#"test -s "$CCOMMAND_HISTORY_HINT" || exit 99
+case "$2" in
+  slow@latest) sleep 1; touch finished; printf '%s\n' "$@";;
+  fast@latest) test -f finished || exit 98; printf '%s\n' "$@"; exit 12;;
+esac"#,
+        );
         let result = command(root, root)
             .args(["pil", "slow", "-S", "fast", "-D"])
             .output()
@@ -211,7 +219,7 @@ mod unix {
         assert!(data.contains("fast@latest\n-D"));
         assert!(fs::read_to_string(root.join("hint"))
             .unwrap()
-            .ends_with("\tpil slow fast -D\n"));
+            .ends_with("\tpil slow -S fast -D\n"));
     }
 
     #[test]

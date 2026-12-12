@@ -96,7 +96,11 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
     let _screen = Screen;
     terminal::enable_raw_mode()?;
     let mut out = io::stdout().lock();
-    execute!(out, EnterAlternateScreen, EnableBracketedPaste, Show)?;
+    execute!(out, EnterAlternateScreen, Show)?;
+    match execute!(out, EnableBracketedPaste) {
+        Err(error) if error.kind() != io::ErrorKind::Unsupported => return Err(error),
+        _ => {}
+    }
     let mut query = Vec::<char>::new();
     let mut input_cursor = 0;
     let mut selected = vec![false; options.len()];

@@ -57,16 +57,17 @@ fn status_code(status: ExitStatus) -> i32 {
     }
 }
 
-fn spawn(executable: &str, args: &[String], cwd: &Path) -> Result<process::Child> {
+fn run(executable: &str, args: &[String], cwd: &Path) -> Result<i32> {
     #[cfg(windows)]
     let program = find_program(executable).unwrap_or_else(|| executable.into());
     #[cfg(not(windows))]
     let program = executable;
-    Ok(Command::new(program)
+    let status = Command::new(program)
         .args(args)
         .current_dir(cwd)
-        .spawn()
-        .map_err(|err| format!("Could not run {executable}: {err}"))?)
+        .status()
+        .map_err(|err| format!("Could not run {executable}: {err}"))?;
+    Ok(status_code(status))
 }
 
 fn find_program(executable: &str) -> Option<std::path::PathBuf> {
@@ -86,10 +87,6 @@ fn find_program(executable: &str) -> Option<std::path::PathBuf> {
             })
     };
     found
-}
-
-fn run(executable: &str, args: &[String], cwd: &Path) -> Result<i32> {
-    Ok(status_code(spawn(executable, args, cwd)?.wait()?))
 }
 
 fn parse_flags(args: Vec<String>) -> Result<(Flags, Vec<String>)> {
@@ -333,13 +330,12 @@ fn dependencies(
         let mut shortcut = std::iter::once("pil".into())
             .chain(
                 args.iter()
-                    .filter(|arg| !matches!(arg.as_str(), "-S" | "-s"))
                     .map(|arg| arg.strip_suffix("@latest").unwrap_or(arg).to_owned()),
             )
             .collect::<Vec<_>>();
-        for (index, dev) in chosen.iter().enumerate().rev() {
-            if *dev {
-                shortcut.insert(index + 2, "-D".into());
+        if let Some(last_dev) = chosen.iter().rposition(|&dev| dev) {
+            for (index, &dev) in chosen[..=last_dev].iter().enumerate().rev() {
+                shortcut.insert(index + 2, if dev { "-D" } else { "-S" }.into());
             }
         }
         let packages = args
@@ -378,20 +374,18 @@ fn dependencies(
             }
         }
         history::record(&shortcut, true);
-        let mut children = Vec::new();
+        let mut status = 0;
         for (options, packages) in groups {
             let mut args = packages;
             args.extend(options);
             project::install_flags(tool, cwd, &mut args);
             args.insert(0, action.into());
-            children.push(spawn(tool, &args, cwd));
+            let code = run(tool, &args, cwd)?;
+            if status == 0 {
+                status = code;
+            }
         }
-        let results: Vec<_> = children
-            .into_iter()
-            .map(|child| child.and_then(|mut child| Ok(status_code(child.wait()?))))
-            .collect();
-        let codes = results.into_iter().collect::<Result<Vec<_>>>()?;
-        return Ok(codes.into_iter().find(|&code| code != 0).unwrap_or(0));
+        return Ok(status);
     }
     project::install_flags(tool, cwd, &mut args);
     if command == "pio" {

@@ -117,12 +117,16 @@ def main():
             terminal.read_until(b"> omega")
             terminal.send(b"\x03")
 
-        with Terminal(["node", repo / "pil.mjs"], root, install_env) as terminal:
+        hint = root / "history"
+        history_env = {**install_env, "CCOMMAND_NO_HISTORY": "0", "CCOMMAND_HISTORY_HINT": str(hint)}
+        history_env.pop("NO_HISTORY", None)
+        with Terminal(["node", repo / "pil.mjs"], root, history_env) as terminal:
             terminal.read_until(b"Space Select")
             terminal.send(b" \x1b[B \r")
         assert set((root / "installs").read_text().splitlines()) == {
             "install alpha@latest", "install omega@latest -D",
         }
+        assert hint.read_text().endswith("\tpil alpha -S omega -D\n")
 
         (root / "bun.lock").touch()
         with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
