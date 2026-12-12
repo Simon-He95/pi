@@ -55,6 +55,7 @@ for (const requiredPath of [
   'api.mjs',
   'launcher.d.cts',
   'api.d.mts',
+  'native/vendor/cli-spinners.LICENSE',
 ]) {
   if (!existing && !packedPaths.has(requiredPath))
     throw new Error(`Packed tarball is missing ${requiredPath}`)

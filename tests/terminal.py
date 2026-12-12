@@ -177,6 +177,15 @@ printf '%s\\n' "$*" >> installs
         assert direct.read_text().splitlines() == [
             "echo keep", "pfind @sample/web dev --args 'two words'",
         ]
+        pnpm.write_text("#!/bin/sh\nsleep .2\nprintf 'child-output\\n'\n")
+        progress_env = {**history_env, "PI_COLOR": "red", "PI_SPINNER": "line", "PI_SILENT": "false"}
+        with Terminal(["node", repo / "pi.mjs", "alpha"], root, progress_env) as terminal:
+            frame = terminal.read_until(b"-\x1b[0m Installing dependencies")
+            assert b"\x1b[38;5;9m" in frame
+            terminal.read_until(b"child-output")
+        with Terminal(["node", repo / "pi.mjs", "alpha"], root, {**progress_env, "PI_SILENT": "true"}) as terminal:
+            assert b"Installing dependencies" not in terminal.read_until(b"child-output")
+
         (root / "bun.lock").touch()
         with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
             terminal.read_until(b"Esc Cancel")

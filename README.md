@@ -163,6 +163,9 @@ By default, PI does not modify your shell rc/profile.
 ```bash
 export PI_Lang=en        # en or zh
 export PI_DEFAULT=pnpm   # fallback package manager
+export PI_COLOR=yellow   # dependency progress color
+export PI_SPINNER=star   # cli-spinners animation name
+export PI_SILENT=true    # stream dependency command output without a spinner
 ```
 
 Open a picker with `prun`, `pfind`, `pil`, or `pui`. Type to filter and use the arrow keys to move. Press Space to toggle dependencies in `pil`, Enter to confirm, or Esc to clear the query and close the picker.

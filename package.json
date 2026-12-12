@@ -77,6 +77,7 @@
     "dist/*/pi-native*",
     "launcher.cjs",
     "launcher.d.cts",
+    "native/vendor/cli-spinners.LICENSE",
     "pa.mjs",
     "pbuild.mjs",
     "pci.mjs",

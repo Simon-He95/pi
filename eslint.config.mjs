@@ -4,7 +4,7 @@ export default simon({
   rules: {
     'no-console': 'off',
   },
-  ignores: ['**/fixtures', 'test'],
+  ignores: ['**/fixtures', 'test', 'native/vendor/cli-spinners.json'],
 }, {
   files: ['p*.mjs'],
   rules: {

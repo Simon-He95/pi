@@ -1,5 +1,6 @@
 mod history;
 mod picker;
+mod progress;
 mod project;
 mod scripts;
 
@@ -100,7 +101,7 @@ fn pnpm_needs_npm(status: i32, cwd: &Path) -> bool {
 }
 
 fn install(tool: &str, args: &[String], cwd: &Path) -> Result<i32> {
-    let status = run(tool, args, cwd)?;
+    let status = progress::run_dependency(tool, args, cwd)?;
     if tool != "pnpm" || !pnpm_needs_npm(status, cwd) {
         return Ok(status);
     }
@@ -374,7 +375,7 @@ fn dependencies(
     }
     if command == "pui" {
         args.insert(0, if tool == "npm" { "uninstall" } else { "remove" }.into());
-        return run(tool, &args, cwd);
+        return progress::run_dependency(tool, &args, cwd);
     }
     let action = if tool == "npm" || !args.iter().any(|arg| !arg.starts_with('-')) {
         "install"

@@ -163,6 +163,9 @@ Shell 集成说明：
 ```bash
 export PI_Lang=zh        # zh 或 en
 export PI_DEFAULT=pnpm   # 兜底包管理器
+export PI_COLOR=yellow   # 依赖操作进度颜色
+export PI_SPINNER=star   # cli-spinners 动画名称
+export PI_SILENT=true    # 直接显示依赖命令输出，不显示 spinner
 ```
 
 运行 `prun`、`pfind`、`pil` 或 `pui` 可打开选择界面。输入文字筛选，方向键移动。`pil` 中按空格切换依赖选中状态，按 Enter 确认，按 Esc 清空搜索或退出。
