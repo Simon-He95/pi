@@ -1,4 +1,4 @@
-use crate::{find_program, history, picker, project, run, Result};
+use crate::{find_program, history, picker, pnpm_needs_npm, project, run, Result};
 use serde_json::Value;
 use std::{
     fs,
@@ -359,12 +359,18 @@ pub fn run_scripts(
     if tool == "npm" && !args.is_empty() {
         child.push("--".into());
     }
-    child.extend(args);
-    run(
-        tool,
-        &child,
-        if workspace_task { workspace } else { &task.dir },
-    )
+    child.extend(args.iter().cloned());
+    let directory = if workspace_task { workspace } else { &task.dir };
+    let status = run(tool, &child, directory)?;
+    if tool != "pnpm" || !pnpm_needs_npm(status, directory) {
+        return Ok(status);
+    }
+    let mut fallback = vec!["run".into(), task.name.clone()];
+    if !args.is_empty() {
+        fallback.push("--".into());
+        fallback.extend(args);
+    }
+    run("npm", &fallback, &task.dir)
 }
 
 fn legacy_script_match(name: &str, request: &str) -> bool {

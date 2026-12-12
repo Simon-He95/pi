@@ -97,16 +97,24 @@ def main():
             terminal.resize(12, 60)
             terminal.send("\x1b[200~中文\x1b[201~".encode())
             redraw = terminal.read_until(b"1/3")
-            assert b"\x1b[38;5;214m\x1b[1m" + "中文".encode() in redraw
-            assert b"\x1b[22m\x1b[38;5;14m-task" in redraw
+            assert b"\x1b[48;5;23m\x1b[38;5;255m\x1b[1m" + "中文".encode() in redraw
+            assert b"\x1b[22m\x1b[49m\x1b[39m-task" in redraw
             assert b"omega-started" not in redraw
             terminal.send(b"\r")
             terminal.read_until(b"terminal-selection-ok\r\n")
 
+        with Terminal(["node", repo / "prun.mjs"], root, {**test_env, "NO_COLOR": "1"}, status=130) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.send("中文".encode())
+            redraw = terminal.read_until(b"1/3")
+            assert "› 中文-task".encode() in redraw
+            assert b"\x1b[48;5;23m" not in redraw
+            terminal.send(b"\x03")
+
         with Terminal(["node", repo / "prun.mjs"], root, test_env, status=130) as terminal:
             terminal.read_until(b"Esc Cancel")
             terminal.send(b"\x1b[<65;5;5M")
-            terminal.read_until("› 中文-task".encode())
+            terminal.read_until(b"\x1b[39m" + "中文-task".encode())
             terminal.send(b"zzzz")
             terminal.read_until(b"No matches")
             terminal.send(b"\r")
@@ -119,7 +127,10 @@ def main():
         assert 'eval "$(prun --init bash)"' in (root / ".bashrc").read_text()
 
         stub = root / "npm"
-        stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> installs\n")
+        stub.write_text("""#!/bin/sh
+if [ "$1" = view ]; then echo '"3.0.0"'; exit; fi
+printf '%s\\n' "$*" >> installs
+""")
         stub.chmod(0o755)
         install_env = {**test_env, "PATH": f"{root}{os.pathsep}{test_env['PATH']}"}
         with Terminal(["node", repo / "pil.mjs"], root, install_env) as terminal:
@@ -134,6 +145,7 @@ def main():
         with Terminal(["node", repo / "pil.mjs"], root, history_env) as terminal:
             terminal.read_until(b"Space Select")
             terminal.send(b" \x1b[B \r")
+            terminal.read_until("omega 2.0.0 → 3.0.0".encode())
         assert set((root / "installs").read_text().splitlines()) == {
             "install alpha@latest", "install omega@latest -D",
         }

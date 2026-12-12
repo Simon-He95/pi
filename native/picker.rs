@@ -5,7 +5,9 @@ use crossterm::{
         Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
     },
     execute, queue,
-    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
+    style::{
+        Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    },
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, IsTerminal, Write};
@@ -293,8 +295,8 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             let old = previous.get(y);
             let old_text = old.map_or("", |(text, _)| text.as_str());
             if old_text != row || old.is_some_and(|(_, marks)| *marks != highlighted) {
-                let next_color = if colors && (row.starts_with('›') || y == 1) {
-                    Color::Cyan
+                let next_color = if colors && y == 1 {
+                    Color::AnsiValue(37)
                 } else {
                     Color::Reset
                 };
@@ -304,6 +306,15 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 }
                 queue!(out, MoveTo(0, y as u16))?;
                 let mut start = 0;
+                if colors && row.starts_with("› ") {
+                    queue!(
+                        out,
+                        SetForegroundColor(Color::AnsiValue(37)),
+                        Print("› "),
+                        SetForegroundColor(next_color)
+                    )?;
+                    start = "› ".len();
+                }
                 let mut next = highlighted.iter().copied().peekable();
                 while let Some(index) = next.next() {
                     let mut end = index + row[index..].chars().next().unwrap().len_utf8();
@@ -314,10 +325,12 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                     queue!(
                         out,
                         Print(&row[start..index]),
-                        SetForegroundColor(Color::AnsiValue(214)),
+                        SetBackgroundColor(Color::AnsiValue(23)),
+                        SetForegroundColor(Color::AnsiValue(255)),
                         SetAttribute(Attribute::Bold),
                         Print(&row[index..end]),
                         SetAttribute(Attribute::NormalIntensity),
+                        SetBackgroundColor(Color::Reset),
                         SetForegroundColor(next_color)
                     )?;
                     start = end;

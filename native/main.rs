@@ -58,16 +58,63 @@ fn status_code(status: ExitStatus) -> i32 {
 }
 
 fn run(executable: &str, args: &[String], cwd: &Path) -> Result<i32> {
+    let status = child_command(executable, args, cwd)
+        .status()
+        .map_err(|err| format!("Could not run {executable}: {err}"))?;
+    Ok(status_code(status))
+}
+
+fn child_command(executable: &str, args: &[String], cwd: &Path) -> Command {
     #[cfg(windows)]
     let program = find_program(executable).unwrap_or_else(|| executable.into());
     #[cfg(not(windows))]
     let program = executable;
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .map_err(|err| format!("Could not run {executable}: {err}"))?;
-    Ok(status_code(status))
+    let mut command = Command::new(program);
+    command.args(args).current_dir(cwd);
+    command
+}
+
+fn pnpm_needs_npm(status: i32, cwd: &Path) -> bool {
+    const DIAGNOSTIC: &str = "pnpm versions with respective Node.js version support";
+    if !(1..128).contains(&status) {
+        return false;
+    }
+    let Ok(version) = child_command("pnpm", &["--version".into()], cwd).output() else {
+        return false;
+    };
+    let unsupported = !version.status.success()
+        && [&version.stdout, &version.stderr]
+            .iter()
+            .any(|stream| String::from_utf8_lossy(stream).contains(DIAGNOSTIC));
+    if unsupported {
+        eprintln!(
+            "{}",
+            if picker::zh() {
+                "正在尝试使用 npm 再次执行..."
+            } else {
+                "Trying to use npm to run again..."
+            }
+        );
+    }
+    unsupported
+}
+
+fn install(tool: &str, args: &[String], cwd: &Path) -> Result<i32> {
+    let status = run(tool, args, cwd)?;
+    if tool != "pnpm" || !pnpm_needs_npm(status, cwd) {
+        return Ok(status);
+    }
+    let mut fallback = vec![String::from("install")];
+    let mut positional = false;
+    for arg in &args[1..] {
+        positional |= arg == "--";
+        match arg.as_str() {
+            "-w" | "-W" if !positional => {}
+            "-Dw" | "-DW" if !positional => fallback.push("-D".into()),
+            _ => fallback.push(arg.clone()),
+        }
+    }
+    run("npm", &fallback, cwd)
 }
 
 fn find_program(executable: &str) -> Option<std::path::PathBuf> {
@@ -382,16 +429,44 @@ fn dependencies(
             }
         }
         history::record(&shortcut, true);
+        let manifest = root
+            .and_then(|dir| project::read_json(&dir.join("package.json")))
+            .unwrap_or_default();
+        let mut versions = Vec::new();
+        for package in packages {
+            let name = package.strip_suffix("@latest").unwrap_or(package);
+            let args = [
+                "view".into(),
+                name.into(),
+                "version".into(),
+                "--json".into(),
+            ];
+            let result = child_command("npm", &args, cwd).output()?;
+            if !result.status.success() {
+                eprint!("{}", String::from_utf8_lossy(&result.stderr));
+                return Ok(status_code(result.status));
+            }
+            let version: String = serde_json::from_slice(&result.stdout)
+                .map_err(|err| format!("Could not read the npm version of {name}: {err}"))?;
+            let current = manifest["dependencies"][name]
+                .as_str()
+                .or_else(|| manifest["devDependencies"][name].as_str())
+                .unwrap_or("—");
+            versions.push(format!("{name} {current} → {version}"));
+        }
         let mut status = 0;
         for (options, packages) in groups {
             let mut args = packages;
             args.extend(options);
             project::install_flags(tool, cwd, &mut args);
             args.insert(0, action.into());
-            let code = run(tool, &args, cwd)?;
+            let code = install(tool, &args, cwd)?;
             if status == 0 {
                 status = code;
             }
+        }
+        if status == 0 && !versions.is_empty() {
+            println!("{}", versions.join("\n"));
         }
         return Ok(status);
     }
@@ -403,7 +478,11 @@ fn dependencies(
         args.push(format!("--max-sockets={sockets}"));
     }
     args.insert(0, action.into());
-    let status = run(tool, &args, cwd)?;
+    let status = if command == "pio" {
+        run(tool, &args, cwd)?
+    } else {
+        install(tool, &args, cwd)?
+    };
     if status == 0 && command != "pio" {
         args.insert(0, tool.into());
         history::record(&args, true);

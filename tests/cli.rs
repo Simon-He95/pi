@@ -204,6 +204,7 @@ mod unix {
             root,
             "npm",
             r#"test -s "$CCOMMAND_HISTORY_HINT" || exit 99
+if [ "$1" = view ]; then echo '"2.0.0"'; exit; fi
 case "$2" in
   slow@latest) sleep 1; touch finished; printf '%s\n' "$@";;
   fast@latest) test -f finished || exit 98; printf '%s\n' "$@"; exit 12;;
@@ -220,6 +221,39 @@ esac"#,
         assert!(fs::read_to_string(root.join("hint"))
             .unwrap()
             .ends_with("\tpil slow -S fast -D\n"));
+    }
+
+    #[test]
+    fn incompatible_pnpm_retries_with_npm_but_script_errors_do_not() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"dev":"echo ok"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("pnpm-workspace.yaml"), "packages: []").unwrap();
+        fake(
+            root,
+            "pnpm",
+            r#"echo 'pnpm versions with respective Node.js version support' >&2; exit 7"#,
+        );
+        fake(root, "npm", r#"printf '<%s>\n' "$@""#);
+        let run = |args: &[&str]| command(root, root).args(args).output().unwrap();
+        let result = output(run(&["pi", "one", "-d"]));
+        assert_eq!(result, "<install>\n<one>\n<-D>\n");
+        assert_eq!(
+            output(run(&["prun", "d", "--args", "two words"])),
+            "<run>\n<dev>\n<-->\n<--args>\n<two words>\n"
+        );
+        fake(
+            root,
+            "pnpm",
+            r#"case "$1" in --version) echo 10.0.0;; *) exit 7;; esac"#,
+        );
+        let result = run(&["prun", "dev"]);
+        assert_eq!(result.status.code(), Some(7));
+        assert!(result.stdout.is_empty());
     }
 
     #[test]
