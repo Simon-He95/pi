@@ -157,14 +157,23 @@ pub fn init(args: &[String]) -> Result<()> {
         "powershell" | "pwsh" => include_str!("hooks/pwsh.txt"),
         _ => return Err(format!("Unsupported shell: {shell}").into()),
     };
-    if matches!(shell.as_str(), "powershell" | "pwsh") {
+    if matches!(shell.as_str(), "fish" | "powershell" | "pwsh") {
         let words = shlex::split(&bin).ok_or("Invalid PRUN_BIN")?;
         let quoted = words
             .iter()
-            .map(|word| format!("'{}'", word.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        print!("{}", template.replace("'PI_BIN_PLACEHOLDER'", &quoted));
+            .map(|word| quote_for_shell(word, &shell))
+            .collect::<Vec<_>>();
+        if shell == "fish" {
+            print!(
+                "{}",
+                template.replace("PI_BIN_PLACEHOLDER", &quoted.join(" "))
+            );
+        } else {
+            print!(
+                "{}",
+                template.replace("'PI_BIN_PLACEHOLDER'", &quoted.join(", "))
+            );
+        }
     } else {
         print!("{}", template.replace("PI_BIN_PLACEHOLDER", &quote(&bin)));
     }
@@ -237,13 +246,41 @@ pub fn quote(arg: &str) -> String {
     }
 }
 
+fn quote_for_shell(arg: &str, shell: &str) -> String {
+    match shell {
+        "powershell" | "pwsh" => format!("'{}'", arg.replace('\'', "''")),
+        "fish" => format!("'{}'", arg.replace('\\', "\\\\").replace('\'', "\\'")),
+        _ => quote(arg),
+    }
+}
+
 pub fn record(command: &[String], install: bool) {
     if suppressed() {
         return;
     }
+    let history_shell = env::var("PRUN_HISTORY_SHELL").unwrap_or_else(|_| {
+        env::var_os("SHELL")
+            .as_deref()
+            .and_then(|value| Path::new(value).file_stem())
+            .and_then(|value| value.to_str())
+            .unwrap_or(if cfg!(windows) { "powershell" } else { "bash" })
+            .into()
+    });
+    let shell = history_shell.as_str();
+    if shell == "fish" && env::var_os("fish_history").is_some_and(|value| value.is_empty()) {
+        return;
+    }
     let command = command
         .iter()
-        .map(|arg| quote(arg))
+        .map(|arg| {
+            let simple = quote(arg);
+            if simple == *arg && (!matches!(shell, "powershell" | "pwsh") || !arg.starts_with('@'))
+            {
+                simple
+            } else {
+                quote_for_shell(arg, shell)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     if command.contains(['\r', '\n']) {
@@ -262,14 +299,33 @@ pub fn record(command: &[String], install: bool) {
     if !install && !enabled("CCOMMAND_DIRECT_HISTORY") {
         return;
     }
-    let history_shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/bash".into());
-    let shell = Path::new(&history_shell)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("bash");
     let file = match shell {
-        "zsh" => project::home().join(".zsh_history"),
-        "fish" => project::home().join(".local/share/fish/fish_history"),
+        "zsh" => env::var_os("HISTFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| project::home().join(".zsh_history")),
+        "fish" => {
+            let session = env::var("fish_history").unwrap_or_else(|_| "fish".into());
+            let session = if session == "default" {
+                "fish"
+            } else {
+                &session
+            };
+            if !session
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return;
+            }
+            let dir = env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| project::home().join(".local/share"))
+                .join("fish");
+            if fs::create_dir_all(&dir).is_err() {
+                return;
+            }
+            dir.join(format!("{session}_history"))
+        }
+        "powershell" | "pwsh" => return,
         _ => env::var_os("HISTFILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| project::home().join(".bash_history")),
@@ -283,7 +339,16 @@ pub fn record(command: &[String], install: bool) {
 }
 
 fn persist_history(file: &Path, shell: &str, command: &str, seconds: u64) -> io::Result<()> {
-    let contents = fs::read_to_string(file)?;
+    let contents = match fs::read_to_string(file) {
+        Err(error) if shell == "fish" && error.kind() == io::ErrorKind::NotFound => String::new(),
+        result => result?,
+    };
+    let fish_command = command.replace('\\', "\\\\");
+    let command = if shell == "fish" {
+        &fish_command
+    } else {
+        command
+    };
     let mut lines = contents.lines().peekable();
     let mut entries = Vec::new();
     let mut matched_fish = None;
@@ -344,9 +409,9 @@ fn persist_history(file: &Path, shell: &str, command: &str, seconds: u64) -> io:
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
-    output
-        .as_file()
-        .set_permissions(fs::metadata(file)?.permissions())?;
+    if let Ok(metadata) = fs::metadata(file) {
+        output.as_file().set_permissions(metadata.permissions())?;
+    }
     for entry in entries {
         writeln!(output, "{entry}")?;
     }

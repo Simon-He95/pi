@@ -1,5 +1,6 @@
 $script:__prun_bin = @('PI_BIN_PLACEHOLDER')
 $env:PRUN_HOOK_ACTIVE = "1"
+$env:PRUN_HISTORY_SHELL = "pwsh"
 $script:__PRUN_HISTORY_READY = $false
 
 function global:prun {
@@ -36,13 +37,10 @@ function global:__prun_add_history {
 }
 
 function global:__prun_sync_history {
-  $historyDisable = $env:CCOMMAND_NO_HISTORY
-  if ([string]::IsNullOrWhiteSpace($historyDisable)) {
-    $historyDisable = $env:NO_HISTORY
-  }
-  $historyDisable = "$historyDisable".Trim().ToLowerInvariant()
-  if ($historyDisable -eq "1" -or $historyDisable -eq "true" -or $historyDisable -eq "yes") {
-    return
+  foreach ($value in @($env:CCOMMAND_NO_HISTORY, $env:NO_HISTORY)) {
+    if ("$value".Trim().ToLowerInvariant() -in @("1", "true", "yes")) {
+      return
+    }
   }
   $firstSync = -not $script:__PRUN_HISTORY_READY
   $script:__PRUN_HISTORY_READY = $true

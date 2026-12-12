@@ -468,6 +468,53 @@ esac"#,
     }
 
     #[test]
+    fn writes_replayable_fish_and_powershell_history() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"dev":"echo ok"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("package-lock.json"), "").unwrap();
+        fake(root, "npm", "exit 0");
+        let run = |shell, session| {
+            output(
+                command(root, root)
+                    .env("PRUN_HISTORY_SHELL", shell)
+                    .env("fish_history", session)
+                    .env("XDG_DATA_HOME", root.join("data"))
+                    .env("CCOMMAND_DIRECT_HISTORY", "1")
+                    .args(["prun", "d", "--flag", r"it's \two words"])
+                    .output()
+                    .unwrap(),
+            )
+        };
+        run("fish", "pi_test");
+        run("fish", "pi_test");
+        let hint = fs::read_to_string(root.join("hint")).unwrap();
+        assert_eq!(
+            hint.trim_end().split_once('\t').unwrap().1,
+            r"prun dev --flag 'it\'s \\two words'"
+        );
+        let file = root.join("data/fish/pi_test_history");
+        let raw = fs::read_to_string(&file).unwrap();
+        assert_eq!(raw.matches("- cmd:").count(), 1);
+        assert!(raw.contains(r"- cmd: prun dev --flag 'it\\'s \\\\two words'"));
+
+        run("fish", "");
+        assert_eq!(fs::read_to_string(root.join("hint")).unwrap(), hint);
+
+        run("pwsh", "pi_test");
+        let hint = fs::read_to_string(root.join("hint")).unwrap();
+        assert_eq!(
+            hint.trim_end().split_once('\t').unwrap().1,
+            r"prun dev --flag 'it''s \two words'"
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), raw);
+    }
+
+    #[test]
     fn make_selection_only_runs_declared_phony_targets() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();

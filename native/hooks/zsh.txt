@@ -1,4 +1,5 @@
 export PRUN_HOOK_ACTIVE=1
+export PRUN_HISTORY_SHELL=zsh
 prun() {
   local bin=PI_BIN_PLACEHOLDER
   local -a cmd
@@ -6,11 +7,12 @@ prun() {
   command "${cmd[@]}" "$@"
 }
 __prun_sync_history() {
-  local history_disable=${CCOMMAND_NO_HISTORY:-${NO_HISTORY:-""}}
-  local history_disable_lower=${history_disable:l}
-  if [[ $history_disable_lower == "1" || $history_disable_lower == "true" || $history_disable_lower == "yes" ]]; then
-    return
-  fi
+  local history_disable
+  for history_disable in "${CCOMMAND_NO_HISTORY:-}" "${NO_HISTORY:-}"; do
+    case "$history_disable" in
+      1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return ;;
+    esac
+  done
   local history_hint=${CCOMMAND_HISTORY_HINT:-${XDG_CACHE_HOME:-$HOME/.cache}/ccommand/last-history}
   if [[ ! -f $history_hint ]]; then
     return
