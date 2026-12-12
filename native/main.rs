@@ -75,18 +75,20 @@ fn child_command(executable: &str, args: &[String], cwd: &Path) -> Command {
     command
 }
 
-fn pnpm_needs_npm(status: i32, cwd: &Path) -> bool {
+fn pnpm_needs_npm(status: i32, cwd: &Path, reported_incompatibility: bool) -> bool {
     const DIAGNOSTIC: &str = "pnpm versions with respective Node.js version support";
     if !(1..128).contains(&status) {
         return false;
     }
-    let Ok(version) = child_command("pnpm", &["--version".into()], cwd).output() else {
-        return false;
-    };
-    let unsupported = !version.status.success()
-        && [&version.stdout, &version.stderr]
-            .iter()
-            .any(|stream| String::from_utf8_lossy(stream).contains(DIAGNOSTIC));
+    let unsupported = reported_incompatibility
+        || child_command("pnpm", &["--version".into()], cwd)
+            .output()
+            .is_ok_and(|version| {
+                !version.status.success()
+                    && [&version.stdout, &version.stderr]
+                        .iter()
+                        .any(|stream| String::from_utf8_lossy(stream).contains(DIAGNOSTIC))
+            });
     if unsupported {
         eprintln!(
             "{}",
@@ -101,21 +103,46 @@ fn pnpm_needs_npm(status: i32, cwd: &Path) -> bool {
 }
 
 fn install(tool: &str, args: &[String], cwd: &Path) -> Result<i32> {
-    let status = progress::run_dependency(tool, args, cwd)?;
-    if tool != "pnpm" || !pnpm_needs_npm(status, cwd) {
-        return Ok(status);
-    }
-    let mut fallback = vec![String::from("install")];
-    let mut positional = false;
-    for arg in &args[1..] {
-        positional |= arg == "--";
-        match arg.as_str() {
-            "-w" | "-W" if !positional => {}
-            "-Dw" | "-DW" if !positional => fallback.push("-D".into()),
-            _ => fallback.push(arg.clone()),
+    let (mut status, mut diagnostics) = progress::run_dependency(tool, args, cwd, true)?;
+    if tool == "pnpm" && pnpm_needs_npm(status, cwd, diagnostics.unsupported_node) {
+        let mut fallback = vec![String::from("install")];
+        let mut positional = false;
+        for arg in &args[1..] {
+            positional |= arg == "--";
+            match arg.as_str() {
+                "-w" | "-W" if !positional => {}
+                "-Dw" | "-DW" if !positional => fallback.push("-D".into()),
+                _ => fallback.push(arg.clone()),
+            }
+        }
+        (status, diagnostics) = progress::run_dependency("npm", &fallback, cwd, true)?;
+    } else if tool == "pnpm" && (1..128).contains(&status) {
+        if let Some(package) = diagnostics.workspace_package {
+            let mut latest = vec![format!("{package}@latest")];
+            project::install_flags(tool, cwd, &mut latest);
+            latest.insert(0, "add".into());
+            eprintln!(
+                "{}",
+                if picker::zh() {
+                    format!("正在将 workspace 依赖 {package} 升级到最新版本…")
+                } else {
+                    format!("Updating workspace dependency {package} to the latest version…")
+                }
+            );
+            return run(tool, &latest, cwd);
         }
     }
-    run("npm", &fallback, cwd)
+    if status != 0 && diagnostics.missing_package {
+        eprintln!(
+            "{}",
+            if picker::zh() {
+                "找不到包或版本，请检查包名和版本号。"
+            } else {
+                "Package or version not found. Check the package name and version."
+            }
+        );
+    }
+    Ok(status)
 }
 
 fn find_program(executable: &str) -> Option<std::path::PathBuf> {
@@ -375,7 +402,7 @@ fn dependencies(
     }
     if command == "pui" {
         args.insert(0, if tool == "npm" { "uninstall" } else { "remove" }.into());
-        return progress::run_dependency(tool, &args, cwd);
+        return progress::run_dependency(tool, &args, cwd, false).map(|(status, _)| status);
     }
     let action = if tool == "npm" || !args.iter().any(|arg| !arg.starts_with('-')) {
         "install"

@@ -362,7 +362,7 @@ pub fn run_scripts(
     child.extend(args.iter().cloned());
     let directory = if workspace_task { workspace } else { &task.dir };
     let status = run(tool, &child, directory)?;
-    if tool != "pnpm" || !pnpm_needs_npm(status, directory) {
+    if tool != "pnpm" || !pnpm_needs_npm(status, directory, false) {
         return Ok(status);
     }
     let mut fallback = vec!["run".into(), task.name.clone()];

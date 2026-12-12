@@ -257,6 +257,47 @@ esac"#,
     }
 
     #[test]
+    fn install_reports_registry_404_and_retries_workspace_conflict_once() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fake(
+            root,
+            "npm",
+            "printf 'npm error 404 Not Found - GET registry\\n' >&2; exit 9",
+        );
+        let run = |args: &[&str]| command(root, root).args(args).output().unwrap();
+        let missing = run(&["pi", "missing"]);
+        assert_eq!(missing.status.code(), Some(9));
+        let stderr = String::from_utf8(missing.stderr).unwrap();
+        assert!(stderr.contains("404 Not Found - GET registry"));
+        assert!(stderr.contains("Check the package name and version."));
+
+        fs::write(root.join("pnpm-workspace.yaml"), "packages: []").unwrap();
+        fake(
+            root,
+            "pnpm",
+            r#"case "$1" in
+  --version) echo 10.0.0;;
+  install) printf 'ERR_PNPM_NO_MATCHING_VERSION_INSIDE_WORKSPACE  In : No matching version found for @fixture/lib@workspace:2.0.0\n'; exit 6;;
+  add) printf '<%s>\n' "$@";;
+esac"#,
+        );
+        let recovered = output(run(&["pi"]));
+        assert!(recovered.contains("<add>\n<@fixture/lib@latest>\n<-w>"));
+        fake(
+            root,
+            "pnpm",
+            r#"case "$1" in
+  --version) echo 10.0.0;;
+  install) printf 'ERR_PNPM_NO_MATCHING_VERSION_INSIDE_WORKSPACE  In : No matching version found for --global\n'; exit 6;;
+  add) exit 99;;
+esac"#,
+        );
+        assert_eq!(run(&["pi"]).status.code(), Some(6));
+    }
+
+    #[test]
     fn scripts_find_workspace_and_respect_history_disable_flags() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
