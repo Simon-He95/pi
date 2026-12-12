@@ -1,0 +1,104 @@
+$script:__prun_bin = @('PI_BIN_PLACEHOLDER')
+$env:PRUN_HOOK_ACTIVE = "1"
+$script:__PRUN_HISTORY_READY = $false
+
+function global:prun {
+  param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $CliArgs)
+  $command = $script:__prun_bin[0]
+  if ($command -ieq "prun") {
+    $resolved = Get-Command -Name $command -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $resolved) {
+      if ($resolved.Path) { $command = $resolved.Path }
+      elseif ($resolved.Definition) { $command = $resolved.Definition }
+      elseif ($resolved.Source) { $command = $resolved.Source }
+    }
+  }
+  $extra = @()
+  if ($script:__prun_bin.Count -gt 1) {
+    $extra = $script:__prun_bin[1..($script:__prun_bin.Count - 1)]
+  }
+  & $command @extra @CliArgs
+}
+
+function global:__prun_add_history {
+  param([string] $Command)
+  $added = $false
+
+  try {
+    $psReadLineType = "Microsoft.PowerShell.PSConsoleReadLine" -as [type]
+    if ($null -ne $psReadLineType) {
+      $psReadLineType::AddToHistory($Command)
+      $added = $true
+    }
+  } catch {}
+
+  return $added
+}
+
+function global:__prun_sync_history {
+  $historyDisable = $env:CCOMMAND_NO_HISTORY
+  if ([string]::IsNullOrWhiteSpace($historyDisable)) {
+    $historyDisable = $env:NO_HISTORY
+  }
+  $historyDisable = "$historyDisable".Trim().ToLowerInvariant()
+  if ($historyDisable -eq "1" -or $historyDisable -eq "true" -or $historyDisable -eq "yes") {
+    return
+  }
+  $firstSync = -not $script:__PRUN_HISTORY_READY
+  $script:__PRUN_HISTORY_READY = $true
+  $historyHint = $env:CCOMMAND_HISTORY_HINT
+  if ([string]::IsNullOrWhiteSpace($historyHint)) {
+    $cacheHome = $env:XDG_CACHE_HOME
+    if ([string]::IsNullOrWhiteSpace($cacheHome)) {
+      $cacheHome = Join-Path $HOME ".cache"
+    }
+    $historyHint = Join-Path (Join-Path $cacheHome "ccommand") "last-history"
+  }
+  if (-not (Test-Path -LiteralPath $historyHint)) {
+    return
+  }
+  $line = (Get-Content -LiteralPath $historyHint -Raw -ErrorAction SilentlyContinue)
+  if ([string]::IsNullOrWhiteSpace($line)) {
+    return
+  }
+  $line = $line.Trim()
+  $hintTs = ""
+  $hintCmd = $line
+  $parts = $line -split "`t", 2
+  if ($parts.Count -eq 2 -and $parts[0] -match "^\d+$") {
+    $hintTs = $parts[0]
+    $hintCmd = $parts[1]
+  }
+  $hintKey = $hintTs
+  if ([string]::IsNullOrWhiteSpace($hintKey)) {
+    $hintKey = $hintCmd
+  }
+  if ($hintKey -and $script:__PRUN_HISTORY_HINT_TS -eq $hintKey) {
+    return
+  }
+  $script:__PRUN_HISTORY_HINT_TS = $hintKey
+  if ($firstSync) {
+    return
+  }
+  if (-not ($hintCmd.StartsWith("prun") -or $hintCmd.StartsWith("pfind") -or $hintCmd -eq "pi" -or $hintCmd.StartsWith("pi ") -or $hintCmd -eq "pil" -or $hintCmd.StartsWith("pil ") -or $hintCmd.StartsWith("npm install") -or $hintCmd.StartsWith("pnpm add") -or $hintCmd.StartsWith("pnpm install") -or $hintCmd.StartsWith("yarn add") -or $hintCmd.StartsWith("yarn install") -or $hintCmd.StartsWith("bun add") -or $hintCmd.StartsWith("bun install"))) {
+    return
+  }
+  [void](__prun_add_history $hintCmd)
+}
+
+if (-not $script:__PRUN_PROMPT_INSTALLED) {
+  $script:__PRUN_PROMPT_INSTALLED = $true
+  if (-not $script:__prun_original_prompt) {
+    if (Test-Path Function:\prompt) {
+      $script:__prun_original_prompt = $function:prompt
+    }
+  }
+  function global:prompt {
+    __prun_sync_history
+    if ($script:__prun_original_prompt) {
+      & $script:__prun_original_prompt
+      return
+    }
+    "PS $($executionContext.SessionState.Path.CurrentLocation)> "
+  }
+}

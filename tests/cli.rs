@@ -1,0 +1,260 @@
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+fn invoke(dir: &Path, command: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pi-native"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("APPDATA", dir.join("config"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("CCOMMAND_HISTORY_HINT", dir.join("hint"))
+        .env("SHELL", "/bin/bash")
+        .env_remove("PI_DEFAULT")
+        .env_remove("CCOMMAND_NO_HISTORY")
+        .env_remove("NO_HISTORY")
+        .arg(command)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn output(result: Output) -> String {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn status(dir: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&output(invoke(dir, "pi", args))).unwrap()
+}
+
+#[test]
+fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(root.join("pnpm-workspace.yaml"), "").unwrap();
+    fs::write(root.join("bun.lock"), "").unwrap();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let snapshot = status(root, &["--list-tools", "--json"]);
+    assert_eq!(snapshot["source"], "non-interactive-fallback");
+    assert_eq!(snapshot["tool"], "pnpm");
+    assert_eq!(
+        snapshot["candidates"][0]["indicators"],
+        json!(["pnpm-workspace.yaml"])
+    );
+    assert_eq!(snapshot["candidates"][1]["tool"], "bun");
+    let picked = status(root, &["--choose-tool", "bun", "--show-tool", "--json"]);
+    assert_eq!(picked["source"], "saved-preference");
+    // Invoke from a child in the same workspace with the original configuration directory.
+    let child = Command::new(env!("CARGO_BIN_EXE_pi-native"))
+        .current_dir(nested)
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .args(["pi", "--show-tool", "--json"])
+        .output()
+        .unwrap();
+    let child: Value = serde_json::from_str(&output(child)).unwrap();
+    assert_eq!(child["tool"], "bun");
+    assert_eq!(
+        status(root, &["--forget-tool", "--show-tool", "--json"])["tool"],
+        "pnpm"
+    );
+    output(invoke(root, "pi", &["--choose-tool=bun"]));
+    fs::remove_file(root.join("bun.lock")).unwrap();
+    let snapshot = status(root, &["--show-tool", "--json"]);
+    assert_eq!(snapshot["source"], "single-candidate");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(root.join("config/pi/workspace-tools.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["workspaces"], json!({}));
+    for argument in ["--choose-tool=bun", "--choose-tool=invalid"] {
+        assert!(!invoke(root, "pi", &[argument]).status.success());
+    }
+}
+
+#[test]
+fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    for (shell, marker) in [
+        ("bash", "__prun_sync_history"),
+        ("zsh", "add-zsh-hook"),
+        ("fish", "function pfind"),
+        ("pwsh", "function global:prompt"),
+    ] {
+        let script = output(invoke(root, "prun", &["--init", shell]));
+        assert!(script.contains("PRUN_HOOK_ACTIVE"));
+        assert!(script.contains(marker), "{shell}: {script}");
+    }
+    let pwsh = output(invoke(root, "prun", &["--init", "pwsh", "node ./prun.mjs"]));
+    assert!(pwsh.contains("@('node', './prun.mjs')"));
+    for command in ["prun", "pfind"] {
+        let results = output(invoke(root, command, &["--doctor"]));
+        assert!(results.contains("profile exists: no"));
+        assert!(results.contains("last hint exists: no"));
+    }
+    assert!(!root.join(".bashrc").exists());
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::{env, os::unix::fs::PermissionsExt};
+
+    fn fake(root: &Path, tool: &str, body: &str) {
+        let path = root.join(tool);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn command(root: &Path, cwd: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pi-native"));
+        command
+            .current_dir(cwd)
+            .env(
+                "PATH",
+                format!("{}:{}", root.display(), env::var("PATH").unwrap()),
+            )
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("CCOMMAND_HISTORY_HINT", root.join("hint"))
+            .env("HOME", root)
+            .env("SHELL", "/bin/bash")
+            .env_remove("PI_DEFAULT")
+            .env_remove("NO_HISTORY")
+            .env_remove("CCOMMAND_NO_HISTORY");
+        command
+    }
+
+    #[test]
+    fn normalizes_workspace_flags_and_preserves_child_arguments() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("package.json"),
+            r#"{"workspaces":["packages/*"]}"#,
+        )
+        .unwrap();
+        fake(root, "pnpm", "printf '%s\\n' \"$@\"");
+        fake(root, "yarn", "printf '%s\\n' \"$@\"");
+        fs::write(root.join("pnpm-workspace.yaml"), "packages: [packages/*]").unwrap();
+        let nested = root.join("packages/lib");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("package.json"), "{}").unwrap();
+        let run = |dir, args: &[&str]| output(command(root, dir).args(args).output().unwrap());
+        assert_eq!(
+            run(root, &["pi", "name with spaces", "-d"]),
+            "add\nname with spaces\n-Dw\n"
+        );
+        assert_eq!(
+            run(nested.as_path(), &["pci", "name", "-d"]),
+            "add\nname\n-D\n"
+        );
+        assert_eq!(
+            run(nested.as_path(), &["pio", "name"]),
+            "add\nname\n--prefer-offline\n"
+        );
+        fs::remove_file(root.join("pnpm-workspace.yaml")).unwrap();
+        fs::write(root.join("yarn.lock"), "").unwrap();
+        assert_eq!(run(root, &["pi", "name", "-d"]), "add\nname\n-DW\n");
+        assert_eq!(run(nested.as_path(), &["pui", "name"]), "remove\nname\n");
+    }
+
+    #[test]
+    fn latest_groups_finish_and_record_history_before_failed_install() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fake(root, "npm", "test -s \"$CCOMMAND_HISTORY_HINT\" || exit 99\ncase \"$2\" in slow@latest) sleep 1; printf '%s\\n' \"$@\";; fast@latest) printf '%s\\n' \"$@\"; exit 12;; esac");
+        let result = command(root, root)
+            .args(["pil", "slow", "-S", "fast", "-D"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(12));
+        let data = String::from_utf8(result.stdout).unwrap();
+        assert!(data.contains("slow@latest"));
+        assert!(data.contains("fast@latest\n-D"));
+        assert!(fs::read_to_string(root.join("hint"))
+            .unwrap()
+            .ends_with("\tpil slow fast -D\n"));
+    }
+
+    #[test]
+    fn scripts_find_workspace_and_respect_history_disable_flags() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let child = root.join("packages/app");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"root","scripts":{"preview":"echo ok"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages:\n  - packages/*\n",
+        )
+        .unwrap();
+        fs::write(
+            child.join("package.json"),
+            r#"{"name":"app","scripts":{"build:web":"echo ok"}}"#,
+        )
+        .unwrap();
+        fake(root, "pnpm", "printf '%s\\n' \"$PWD\" \"$@\"");
+        let run = |args: &[&str]| {
+            output(
+                command(root, root)
+                    .env("NO_HISTORY", "yes")
+                    .env("CCOMMAND_NO_HISTORY", "false")
+                    .args(args)
+                    .output()
+                    .unwrap(),
+            )
+        };
+        assert!(run(&["prun", "prv", "--port", "3000"]).contains("run\npreview\n--port\n3000"));
+        assert!(run(&["pfind", "app", "bw"]).contains("packages/app\nrun\nbuild:web"));
+        assert!(!root.join("hint").exists());
+        output(
+            command(root, root)
+                .args(["pfind", "app", "bw"])
+                .output()
+                .unwrap(),
+        );
+        assert!(fs::read_to_string(root.join("hint"))
+            .unwrap()
+            .ends_with("\tpfind app build:web\n"));
+    }
+
+    #[test]
+    fn dispatches_go_rust_and_python_without_a_node_package() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for tool in ["go", "cargo", "python3"] {
+            fake(root, tool, "printf '%s\\n' \"$@\"");
+        }
+        fs::write(root.join("go.mod"), "").unwrap();
+        fs::write(root.join("main.go"), "").unwrap();
+        let run = |args: &[&str]| output(command(root, root).args(args).output().unwrap());
+        assert_eq!(run(&["pi"]), "mod\ntidy\n");
+        assert!(run(&["prun"]).contains("main.go"));
+        fs::remove_file(root.join("go.mod")).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("Cargo.toml"), "").unwrap();
+        assert_eq!(
+            run(&["pbuild", "nested", "--release"]),
+            "build\n--release\n"
+        );
+        fs::write(root.join("example.py"), "").unwrap();
+        assert!(run(&["prun", "example", "a b"]).contains("example.py\na b\n"));
+    }
+}

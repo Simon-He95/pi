@@ -1,0 +1,51 @@
+set -gx PRUN_HOOK_ACTIVE 1
+function __prun_sync_history
+  set -l history_disable $CCOMMAND_NO_HISTORY
+  if test -z "$history_disable"
+    set history_disable $NO_HISTORY
+  end
+  set history_disable (string lower -- (string trim -- "$history_disable"))
+  if test "$history_disable" != "1" -a "$history_disable" != "true" -a "$history_disable" != "yes"
+    history --merge
+    set -l history_hint $CCOMMAND_HISTORY_HINT
+    if test -z "$history_hint"
+      set -l cache_home $XDG_CACHE_HOME
+      if test -z "$cache_home"
+        set cache_home "$HOME/.cache"
+      end
+      set history_hint "$cache_home/ccommand/last-history"
+    end
+    if test -f "$history_hint"
+      set -l last_cmd (string trim -- (cat "$history_hint"))
+      set -l last_cmd (string replace -r "^[0-9]+\t" "" -- "$last_cmd")
+      if string match -q "pfind*" -- "$last_cmd"; or string match -q "prun*" -- "$last_cmd"; or string match -q "pi" -- "$last_cmd"; or string match -q "pi *" -- "$last_cmd"; or string match -q "pil" -- "$last_cmd"; or string match -q "pil *" -- "$last_cmd"; or string match -q "npm install*" -- "$last_cmd"; or string match -q "pnpm add*" -- "$last_cmd"; or string match -q "pnpm install*" -- "$last_cmd"; or string match -q "yarn add*" -- "$last_cmd"; or string match -q "yarn install*" -- "$last_cmd"; or string match -q "bun add*" -- "$last_cmd"; or string match -q "bun install*" -- "$last_cmd"
+        set -l last_hist (history --max=1)
+        if test "$last_hist" != "$last_cmd"
+          history add -- "$last_cmd"
+        end
+      end
+    end
+  end
+end
+
+function prun
+  set -l bin PI_BIN_PLACEHOLDER
+  set -l cmd (string split -- " " $bin)
+  command $cmd $argv
+  __prun_sync_history
+end
+
+function pfind
+  command pfind $argv
+  __prun_sync_history
+end
+
+function pi
+  command pi $argv
+  __prun_sync_history
+end
+
+function pil
+  command pil $argv
+  __prun_sync_history
+end

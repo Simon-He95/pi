@@ -16,7 +16,7 @@
 
 PI 会识别当前项目环境，然后为 npm、pnpm、yarn、bun、Go、Rust 和 Python 工作流运行正确的命令。
 
-> 需要 Node.js >= 18。推荐使用 Node.js 22+，以获得仍在维护的 LTS 运行时。
+npm 包内置 Linux、macOS 和 Windows 的 x64 与 arm64 Rust 可执行文件。npm 入口需要 Node.js 18 或更新版本，从源码构建需要 Rust 1.85 或更新版本。
 
 ```bash
 npm i -g @simon_he/pi
@@ -163,11 +163,9 @@ Shell 集成说明：
 ```bash
 export PI_Lang=zh        # zh 或 en
 export PI_DEFAULT=pnpm   # 兜底包管理器
-export PI_COLOR=yellow   # ora 颜色
-export PI_SPINNER=star   # cli-spinners 名称
 ```
 
-`PI_COLOR` 支持 `black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`white`、`gray`。
+运行 `prun`、`pfind`、`pil` 或 `pui` 可打开选择界面。输入文字筛选，方向键移动。`pil` 中按空格切换依赖选中状态，按 Enter 确认，按 Esc 清空搜索或退出。
 
 ## 示例
 
@@ -199,16 +197,13 @@ export PI_SPINNER=star   # cli-spinners 名称
 
 ```bash
 pnpm build
+pnpm lint
 pnpm test
-pnpm pack:check
-pnpm smoke
 pnpm smoke:packed
+python3 tests/terminal.py
 ```
 
-## 运行时集成
-
-- [ora](https://github.com/sindresorhus/ora)
-- [ccommand](https://github.com/Simon-He95/ccommand)
+合并后，等对应提交在 `main` 上的 CI 通过，登录 GitHub CLI 和 npm，再在该提交执行 `pnpm release`。命令会发布 CI 验证过的 npm 包。后续发版时在 PR 中更新 `package.json` 版本号。
 
 当前项目需要时会使用可选外部工具：
 

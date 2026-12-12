@@ -1,7 +1,7 @@
 {
   "name": "@simon_he/pi",
   "type": "module",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "packageManager": "pnpm@10.33.4",
   "description": "Project-aware CLI that detects npm, pnpm, yarn, bun, Go, Rust and Python projects, then routes installs, scripts, builds and workspace commands automatically.",
   "author": {
@@ -43,18 +43,18 @@
   "exports": {
     ".": {
       "import": {
-        "types": "./dist/index.d.mts",
-        "default": "./dist/index.mjs"
+        "types": "./api.d.mts",
+        "default": "./api.mjs"
       },
       "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
+        "types": "./launcher.d.cts",
+        "default": "./launcher.cjs"
       }
     }
   },
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.mjs",
-  "types": "./dist/index.d.mts",
+  "main": "./launcher.cjs",
+  "module": "./api.mjs",
+  "types": "./api.d.mts",
   "bin": {
     "pi": "./pi.mjs",
     "pio": "./pio.mjs",
@@ -70,45 +70,46 @@
     "pfind": "./pfind.mjs"
   },
   "files": [
-    "*.mjs",
     "README_zh.md",
-    "dist"
+    "api.d.mts",
+    "api.mjs",
+    "cli.mjs",
+    "dist/*/pi-native*",
+    "launcher.cjs",
+    "launcher.d.cts",
+    "pa.mjs",
+    "pbuild.mjs",
+    "pci.mjs",
+    "pfind.mjs",
+    "pi.mjs",
+    "pil.mjs",
+    "pinit.mjs",
+    "pio.mjs",
+    "pix.mjs",
+    "prun.mjs",
+    "pu.mjs",
+    "pui.mjs"
   ],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "build": "tsdown ./src/index.ts ./src/cli.ts --format cjs,esm --target node18 --clean",
-    "dev": "pnpm build --watch src",
-    "format": "prettier --write --cache .",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "build": "node scripts/build-native.mjs",
+    "format": "cargo fmt",
+    "lint": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && eslint .",
     "pack:check": "pnpm build && npm pack --dry-run",
-    "prepublishOnly": "pnpm lint && pnpm smoke:packed",
-    "release": "bumpp && npm publish",
+    "release": "node scripts/release.mjs",
     "smoke": "pnpm smoke:packed",
-    "smoke:packed": "pnpm build && node ./scripts/smoke-packed.mjs",
-    "start": "tsx src/cli.ts",
-    "test": "vitest"
-  },
-  "dependencies": {
-    "ccommand": "^1.1.13",
-    "fast-glob": "^3.3.3",
-    "lazy-js-utils": "^0.1.51",
-    "ora": "^8.2.0",
-    "picocolors": "^1.1.1"
+    "smoke:packed": "pnpm build && node scripts/smoke-packed.mjs",
+    "test": "cargo test --locked"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^6.7.3",
-    "@types/node": "^18.19.0",
-    "bumpp": "^10.4.1",
     "eslint": "^9.39.4",
     "lint-staged": "^17.0.0",
-    "prettier": "^2.8.8",
-    "tsdown": "^0.20.3",
+    "picocolors": "^1.1.1",
     "tsx": "^4.22.1",
-    "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
+    "typescript": "^5.9.3"
   },
   "lint-staged": {
     "*.{vue,js,ts,jsx,tsx,md,json}": "eslint . --fix"

@@ -16,7 +16,7 @@
 
 PI detects your current project context and runs the right command for npm, pnpm, yarn, bun, Go, Rust, and Python workflows.
 
-> Requires Node.js >= 18. Node.js 22+ is recommended for supported LTS runtimes.
+The npm package includes native Rust binaries for Linux, macOS, and Windows on x64 and arm64. Node.js 18+ runs the npm launchers. Building from source requires Rust 1.85 or newer.
 
 ```bash
 npm i -g @simon_he/pi
@@ -163,11 +163,9 @@ By default, PI does not modify your shell rc/profile.
 ```bash
 export PI_Lang=en        # en or zh
 export PI_DEFAULT=pnpm   # fallback package manager
-export PI_COLOR=yellow   # ora color
-export PI_SPINNER=star   # cli-spinners name
 ```
 
-`PI_COLOR` accepts `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, and `gray`.
+Open a picker with `prun`, `pfind`, `pil`, or `pui`. Type to filter and use the arrow keys to move. Press Space to toggle dependencies in `pil`, Enter to confirm, or Esc to clear the query and close the picker.
 
 ## Examples
 
@@ -195,20 +193,17 @@ export PI_SPINNER=star   # cli-spinners name
 
 ![Other features animation](https://raw.githubusercontent.com/Simon-He95/pi/main/assets/others.gif)
 
-## Development Checks
+## Development checks
 
 ```bash
 pnpm build
+pnpm lint
 pnpm test
-pnpm pack:check
-pnpm smoke
 pnpm smoke:packed
+python3 tests/terminal.py
 ```
 
-## Runtime Integrations
-
-- [ora](https://github.com/sindresorhus/ora)
-- [ccommand](https://github.com/Simon-He95/ccommand)
+On the merged commit after the CI run on `main` passes, run `pnpm release` with GitHub CLI and npm authenticated. It publishes the exact npm tarball tested by CI. Bump `package.json` in the release PR for subsequent versions.
 
 Optional external tools are used when the current project needs them:
 

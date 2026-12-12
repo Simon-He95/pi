@@ -1,0 +1,112 @@
+"""Exercise the npm shim and native picker through a real Unix pseudo-terminal."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+
+class Terminal:
+    def __init__(self, args, cwd, env):
+        self.master, self.slave = pty.openpty()
+        self.resize(24, 100)
+        self.original = termios.tcgetattr(self.slave)
+        self.child = subprocess.Popen(
+            args, cwd=cwd, env=env, stdin=self.slave,
+            stdout=self.slave, stderr=self.slave,
+        )
+
+    def resize(self, rows, columns):
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+    def read_until(self, marker):
+        deadline = time.monotonic() + 10
+        output = b""
+        while marker not in output:
+            remaining = max(0, deadline - time.monotonic())
+            if not select.select([self.master], [], [], remaining)[0]:
+                raise AssertionError(f"Expected {marker!r}, got {output[-3000:]!r}")
+            output += os.read(self.master, 65536)
+        return output
+
+    def send(self, data):
+        os.write(self.master, data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, _value, _traceback):
+        try:
+            if kind is None:
+                assert self.child.wait(timeout=10) == 0
+                assert termios.tcgetattr(self.slave) == self.original
+        finally:
+            if self.child.poll() is None:
+                self.child.kill()
+                self.child.wait()
+            os.close(self.master)
+            os.close(self.slave)
+
+
+def main():
+    repo = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory(prefix="pi-terminal-") as path:
+        root = Path(path)
+        test_env = {
+            **os.environ, "CI": "", "PI_Lang": "en", "TERM": "xterm-256color", "HOME": path,
+            "SHELL": "/bin/bash", "CCOMMAND_NO_HISTORY": "1",
+            "PI_AUTO_INIT": "1", "PI_NO_AUTO_INIT": "1",
+            "XDG_CONFIG_HOME": str(root / "config"),
+        }
+        package = {
+            "name": "terminal-smoke",
+            "scripts": {
+                "alpha": "echo alpha-started",
+                "中文-task": """node -e "console.log(['terminal','selection','ok'].join('-'))" """.strip(),
+                "omega": "echo omega-started",
+            },
+            "dependencies": {"alpha": "1.0.0", "omega": "2.0.0"},
+        }
+        (root / "package.json").write_text(json.dumps(package, ensure_ascii=False))
+        (root / "package-lock.json").touch()
+
+        for key in (b"\x1b", b"\x03"):
+            with Terminal(["node", repo / "prun.mjs"], root, test_env) as terminal:
+                terminal.read_until(b"Esc Cancel")
+                terminal.send(key)
+        assert not (root / ".bashrc").exists()
+
+        with Terminal(["node", repo / "prun.mjs"], root, test_env) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.resize(12, 60)
+            terminal.send("\x1b[200~中文\x1b[201~".encode())
+            redraw = terminal.read_until(b"1/3")
+            assert "› 中文-task".encode() in redraw
+            assert b"omega-started" not in redraw
+            terminal.send(b"\r")
+            terminal.read_until(b"terminal-selection-ok\r\n")
+
+        with Terminal(["node", repo / "pfind.mjs"], root, {**test_env, "PI_NO_AUTO_INIT": "0"}) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.send(b"\x03")
+        assert 'eval "$(prun --init bash)"' in (root / ".bashrc").read_text()
+
+        (root / "bun.lock").touch()
+        with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.send(b"bun")
+            terminal.read_until(b"1/2")
+            terminal.send(b"\r")
+        data = json.loads((root / "config/pi/workspace-tools.json").read_text())
+        assert next(iter(data["workspaces"].values())) == "bun"
+
+
+if __name__ == "__main__":
+    main()
