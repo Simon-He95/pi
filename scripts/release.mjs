@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
@@ -31,13 +31,15 @@ try {
   if (!tarball || extra.length)
     throw new Error('CI must provide exactly one npm tarball.')
 
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   if (!/^simon_he-pi-[\w.-]+\.tgz$/.test(tarball))
     throw new Error('Unexpected npm tarball name.')
-  execFileSync(npm, ['publish', `./${tarball}`, '--access', 'public'], {
+  const windows = process.platform === 'win32'
+  const npm = windows ? process.execPath : 'npm'
+  const args = windows ? [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : []
+  args.push('publish', `./${tarball}`, '--access', 'public')
+  execFileSync(npm, args, {
     cwd: dir,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   })
 }
 finally {

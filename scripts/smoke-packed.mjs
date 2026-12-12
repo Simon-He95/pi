@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
 
-const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const nodeBin = process.execPath
+const windows = process.platform === 'win32'
+const npmBin = windows ? nodeBin : 'npm'
+const npmArgs = windows ? [join(dirname(nodeBin), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : []
 const root = process.cwd()
 const existing = process.argv.includes('--existing')
 
@@ -24,10 +26,9 @@ function run(command, args, cwd, extraEnv = {}) {
 
 const packOutput = existing
   ? null
-  : execFileSync(npmBin, ['pack', '--json'], {
+  : execFileSync(npmBin, [...npmArgs, 'pack', '--json'], {
       cwd: root,
       encoding: 'utf8',
-      shell: process.platform === 'win32',
     })
 const [pack] = existing
   ? readdirSync(root).filter(file => file.endsWith('.tgz')).map(filename => ({ filename }))
@@ -65,9 +66,9 @@ const tmp = mkdtempSync(join(tmpdir(), 'pi-packed-smoke-'))
 try {
   copyFileSync(packedFile, join(tmp, filename))
 
-  run(npmBin, ['init', '-y'], tmp)
-  run(npmBin, ['install', `./${filename}`], tmp)
-  run(npmBin, ['install', '-D', 'typescript@5.9.3'], tmp)
+  run(npmBin, [...npmArgs, 'init', '-y'], tmp)
+  run(npmBin, [...npmArgs, 'install', `./${filename}`], tmp)
+  run(npmBin, [...npmArgs, 'install', '-D', 'typescript@5.9.3'], tmp)
   const host = `${process.platform}-${process.arch}`
   const native = process.platform === 'win32' ? 'pi-native.exe' : 'pi-native'
   const installed = join(tmp, 'node_modules', '@simon_he', 'pi')
