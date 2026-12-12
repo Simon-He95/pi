@@ -1,0 +1,498 @@
+use crossterm::{
+    cursor::{MoveTo, Show},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+    },
+    execute, queue,
+    style::{
+        Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    },
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use std::io::{self, IsTerminal, Write};
+use unicode_width::UnicodeWidthChar;
+
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+#[cfg(unix)]
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+pub fn install_signal_handlers() -> io::Result<()> {
+    use signal_hook::{consts::signal::*, low_level};
+    for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+        unsafe {
+            low_level::register(signal, move || {
+                if ACTIVE.load(Ordering::Relaxed) {
+                    SIGNAL.store(signal, Ordering::Relaxed);
+                } else {
+                    let _ = low_level::emulate_default_handler(signal);
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub fn interactive() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+pub fn zh() -> bool {
+    std::env::var("PI_Lang").as_deref() == Ok("zh")
+}
+
+pub fn score(option: &str, query: &str) -> Option<i64> {
+    Mode::Script.matches(option, query, |_| {})
+}
+
+fn match_word(option: &str, needle: &str, mut mark: impl FnMut(usize)) -> Option<i64> {
+    if let Some(index) = option.find(needle) {
+        for (offset, _) in needle.char_indices() {
+            mark(index + offset);
+        }
+        return Some(if option == needle {
+            100_000
+        } else if index == 0 {
+            90_000 - (option.len() - needle.len()) as i64
+        } else {
+            70_000 - index as i64
+        });
+    }
+    let mut haystack = option.char_indices();
+    let mut score = 1_000 + (30 - (option.len() as i64 - needle.len() as i64)).max(0);
+    let mut previous = 0;
+    for ch in needle.chars() {
+        let (position, _) = haystack.find(|(_, candidate)| *candidate == ch)?;
+        score += 10;
+        if position == previous {
+            score += 15;
+        }
+        if position == 0 {
+            score += 12;
+        }
+        if option[..position]
+            .chars()
+            .next_back()
+            .is_some_and(|previous| " _-./:".contains(previous))
+        {
+            score += 8;
+        }
+        score -= (position - previous) as i64;
+        previous = position + ch.len_utf8();
+        mark(position);
+    }
+    Some(score)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Single,
+    Multiple,
+    Script,
+}
+
+impl Mode {
+    fn matches(self, label: &str, query: &str, mut mark: impl FnMut(usize)) -> Option<i64> {
+        if self == Self::Script {
+            return query.split_whitespace().try_fold(0, |score, word| {
+                match_word(label, word, &mut mark).map(|weight| score + weight)
+            });
+        }
+        let mut haystack = label.char_indices();
+        let mut end = 0;
+        let mut score = 0;
+        for ch in query.chars() {
+            let (position, _) = haystack.find(|(_, candidate)| *candidate == ch)?;
+            score += if position == end { 5 } else { 1 };
+            score -= position as i64;
+            end = position + ch.len_utf8();
+            mark(position);
+        }
+        Some(score)
+    }
+}
+
+struct Screen(bool);
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+        }
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            ResetColor,
+            Show,
+            LeaveAlternateScreen
+        );
+        let _ = terminal::disable_raw_mode();
+        #[cfg(unix)]
+        ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<usize>> {
+    if options.is_empty() || !interactive() {
+        return Ok(Vec::new());
+    }
+    let labels: Vec<_> = options
+        .iter()
+        .map(|label| {
+            label
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect::<String>()
+        })
+        .collect();
+    let searchable: Vec<_> = labels.iter().map(|label| label.to_lowercase()).collect();
+    #[cfg(unix)]
+    ACTIVE.store(true, Ordering::Relaxed);
+    let multiple = mode == Mode::Multiple;
+    let script = mode == Mode::Script;
+    let mouse = script && !crate::history::enabled("CCOMMAND_NO_MOUSE");
+    let _screen = Screen(mouse);
+    terminal::enable_raw_mode()?;
+    let mut out = io::stdout().lock();
+    execute!(out, EnterAlternateScreen, Show)?;
+    if mouse {
+        match execute!(out, EnableMouseCapture) {
+            Err(error) if error.kind() != io::ErrorKind::Unsupported => return Err(error),
+            _ => {}
+        }
+    }
+    match execute!(out, EnableBracketedPaste) {
+        Err(error) if error.kind() != io::ErrorKind::Unsupported => return Err(error),
+        _ => {}
+    }
+    let mut query = Vec::<char>::new();
+    let mut input_cursor = 0;
+    let mut selected = vec![false; options.len()];
+    let mut matches: Vec<_> = (0..options.len()).collect();
+    let mut cursor = 0usize;
+    let mut offset = 0usize;
+    let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
+    let colors = std::env::var_os("NO_COLOR").is_none();
+    loop {
+        let (width, height) = terminal::size()?;
+        let limit = usize::from(height.saturating_sub(3));
+        if limit > 0 {
+            offset = offset.min(cursor).max((cursor + 1).saturating_sub(limit));
+        }
+        let input: String = query.iter().collect();
+        let mut rows = vec![prompt.to_owned(), format!("> {input}")];
+        rows.extend(
+            matches
+                .iter()
+                .enumerate()
+                .skip(offset)
+                .take(limit)
+                .map(|(line, &id)| {
+                    let marker = if cursor == line { '›' } else { ' ' };
+                    if multiple {
+                        format!(
+                            "{marker} [{}] {}",
+                            if selected[id] { 'x' } else { ' ' },
+                            labels[id]
+                        )
+                    } else {
+                        format!("{marker} {}", labels[id])
+                    }
+                }),
+        );
+        if matches.is_empty() && limit > 0 {
+            rows.push(if zh() {
+                "  没有匹配项".into()
+            } else {
+                "  No matches".into()
+            });
+        }
+        rows.resize(usize::from(height), String::new());
+        if let Some(footer) = rows.last_mut() {
+            *footer = if multiple && zh() {
+                format!(
+                    "{}/{}  ↑↓ 移动 · 空格选择 · Enter 确认 · Esc 取消",
+                    matches.len(),
+                    options.len()
+                )
+            } else if zh() {
+                format!(
+                    "{}/{}  ↑↓ 移动 · Enter 确认 · Esc 取消",
+                    matches.len(),
+                    options.len()
+                )
+            } else if multiple {
+                format!(
+                    "{}/{}  ↑↓ Move · Space Select · Enter Confirm · Esc Cancel",
+                    matches.len(),
+                    options.len()
+                )
+            } else {
+                format!(
+                    "{}/{}  ↑↓ Move · Enter Confirm · Esc Cancel",
+                    matches.len(),
+                    options.len()
+                )
+            };
+        }
+        let mut color = Color::Reset;
+        let lower_query = input.to_lowercase();
+        let mut marks = Vec::with_capacity(rows.len());
+        for (y, row) in rows.iter_mut().enumerate() {
+            let mut remaining = usize::from(width.saturating_sub(1));
+            let mut end = 0;
+            for (index, ch) in row.char_indices() {
+                let cells = ch.width().unwrap_or(0);
+                if cells > remaining {
+                    break;
+                }
+                remaining -= cells;
+                end = index + ch.len_utf8();
+            }
+            row.truncate(end);
+            let mut highlighted = Vec::new();
+            if colors && !lower_query.trim().is_empty() && y >= 2 && y + 1 < usize::from(height) {
+                if let Some(&id) = matches.get(offset + y - 2) {
+                    let mut matched = Vec::new();
+                    mode.matches(&searchable[id], &lower_query, |position| {
+                        matched.push(position)
+                    });
+                    matched.sort_unstable();
+                    matched.dedup();
+                    let prefix = if multiple {
+                        "› [ ] ".len()
+                    } else {
+                        "› ".len()
+                    };
+                    let prefix = if row.starts_with('›') {
+                        prefix
+                    } else {
+                        prefix - 2
+                    };
+                    let mut lower_offset = 0;
+                    let mut matches = matched.into_iter().peekable();
+                    for (position, ch) in labels[id].char_indices() {
+                        if prefix + position >= row.len() {
+                            break;
+                        }
+                        let end =
+                            lower_offset + ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                        if matches.peek().is_some_and(|&offset| offset < end) {
+                            highlighted.push(prefix + position);
+                            while matches.peek().is_some_and(|&offset| offset < end) {
+                                matches.next();
+                            }
+                        }
+                        lower_offset = end;
+                    }
+                }
+            }
+            let old = previous.get(y);
+            let old_text = old.map_or("", |(text, _)| text.as_str());
+            if old_text != row || old.is_some_and(|(_, marks)| *marks != highlighted) {
+                let next_color = if colors && y == 1 {
+                    Color::AnsiValue(37)
+                } else {
+                    Color::Reset
+                };
+                if color != next_color {
+                    queue!(out, SetForegroundColor(next_color))?;
+                    color = next_color;
+                }
+                queue!(out, MoveTo(0, y as u16))?;
+                let mut start = 0;
+                if colors && row.starts_with("› ") {
+                    queue!(
+                        out,
+                        SetForegroundColor(Color::AnsiValue(37)),
+                        Print("› "),
+                        SetForegroundColor(next_color)
+                    )?;
+                    start = "› ".len();
+                }
+                let mut next = highlighted.iter().copied().peekable();
+                while let Some(index) = next.next() {
+                    let mut end = index + row[index..].chars().next().unwrap().len_utf8();
+                    while next.peek() == Some(&end) {
+                        next.next();
+                        end += row[end..].chars().next().unwrap().len_utf8();
+                    }
+                    queue!(
+                        out,
+                        Print(&row[start..index]),
+                        SetBackgroundColor(Color::AnsiValue(23)),
+                        SetForegroundColor(Color::AnsiValue(255)),
+                        SetAttribute(Attribute::Bold),
+                        Print(&row[index..end]),
+                        SetAttribute(Attribute::NormalIntensity),
+                        SetBackgroundColor(Color::Reset),
+                        SetForegroundColor(next_color)
+                    )?;
+                    start = end;
+                }
+                queue!(out, Print(&row[start..]))?;
+                if old_text
+                    .chars()
+                    .map(|ch| ch.width().unwrap_or(0))
+                    .sum::<usize>()
+                    > usize::from(width.saturating_sub(1)) - remaining
+                {
+                    queue!(out, Clear(ClearType::UntilNewLine))?;
+                }
+            }
+            marks.push(highlighted);
+        }
+        if color != Color::Reset {
+            queue!(out, ResetColor)?;
+        }
+        if height > 2 {
+            let column = 2 + query[..input_cursor]
+                .iter()
+                .map(|ch| ch.width().unwrap_or(0))
+                .sum::<usize>();
+            queue!(
+                out,
+                MoveTo(column.min(usize::from(width.saturating_sub(1))) as u16, 1)
+            )?;
+        }
+        out.flush()?;
+        previous = rows.into_iter().zip(marks).collect();
+
+        #[cfg(unix)]
+        let event = loop {
+            let signal = SIGNAL.load(Ordering::Relaxed);
+            if signal != 0 {
+                drop(out);
+                drop(_screen);
+                signal_hook::low_level::emulate_default_handler(signal)?;
+                std::process::exit(128 + signal);
+            }
+            if event::poll(std::time::Duration::from_millis(50))? {
+                break event::read()?;
+            }
+        };
+        #[cfg(windows)]
+        let event = event::read()?;
+
+        match event {
+            Event::Resize(_, _) => {
+                queue!(out, Clear(ClearType::All))?;
+                previous.clear();
+            }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => cursor = cursor.saturating_sub(1),
+                MouseEventKind::ScrollDown => {
+                    cursor = (cursor + 1).min(matches.len().saturating_sub(1))
+                }
+                _ => {}
+            },
+            Event::Paste(paste) => {
+                let pasted: Vec<_> = paste.chars().filter(|ch| !ch.is_control()).collect();
+                let count = pasted.len();
+                query.splice(input_cursor..input_cursor, pasted);
+                input_cursor += count;
+                refilter(&searchable, &query, &mut matches, mode);
+                cursor = 0;
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Esc if query.is_empty() => return Ok(Vec::new()),
+                KeyCode::Esc | KeyCode::Char('u')
+                    if key.code == KeyCode::Esc
+                        || key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    query.clear();
+                    input_cursor = 0;
+                    refilter(&searchable, &query, &mut matches, mode);
+                    cursor = 0;
+                }
+                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(Vec::new());
+                }
+                KeyCode::Enter if script && matches.is_empty() => {
+                    write!(out, "\x07")?;
+                }
+                KeyCode::Enter => {
+                    if multiple && selected.iter().any(|&on| on) {
+                        return Ok(selected
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(id, &on)| on.then_some(id))
+                            .collect());
+                    }
+                    return Ok(matches.get(cursor).copied().into_iter().collect());
+                }
+                KeyCode::Up if !matches.is_empty() => {
+                    cursor = cursor.checked_sub(1).unwrap_or(matches.len() - 1);
+                }
+                KeyCode::Down if !matches.is_empty() => cursor = (cursor + 1) % matches.len(),
+                KeyCode::PageUp => cursor = cursor.saturating_sub(limit),
+                KeyCode::PageDown => cursor = (cursor + limit).min(matches.len().saturating_sub(1)),
+                KeyCode::Char(' ') if multiple => {
+                    if let Some(&id) = matches.get(cursor) {
+                        selected[id] = !selected[id];
+                    }
+                }
+                KeyCode::Tab => {
+                    if let Some(&id) = matches.get(cursor) {
+                        query = labels[id].chars().collect();
+                        input_cursor = query.len();
+                        refilter(&searchable, &query, &mut matches, mode);
+                        cursor = 0;
+                    }
+                }
+                KeyCode::Left => input_cursor = input_cursor.saturating_sub(1),
+                KeyCode::Right => input_cursor = (input_cursor + 1).min(query.len()),
+                KeyCode::Home if script => cursor = 0,
+                KeyCode::End if script => cursor = matches.len().saturating_sub(1),
+                KeyCode::Home => input_cursor = 0,
+                KeyCode::End => input_cursor = query.len(),
+                KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input_cursor = 0;
+                }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input_cursor = query.len();
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    query.insert(input_cursor, ch);
+                    input_cursor += 1;
+                    refilter(&searchable, &query, &mut matches, mode);
+                    cursor = 0;
+                }
+                KeyCode::Backspace if input_cursor > 0 => {
+                    input_cursor -= 1;
+                    query.remove(input_cursor);
+                    refilter(&searchable, &query, &mut matches, mode);
+                    cursor = 0;
+                }
+                KeyCode::Delete if input_cursor < query.len() => {
+                    query.remove(input_cursor);
+                    refilter(&searchable, &query, &mut matches, mode);
+                    cursor = 0;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>, mode: Mode) {
+    let query = query.iter().collect::<String>().to_lowercase();
+    let mut ranked: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(id, label)| mode.matches(label, &query, |_| {}).map(|score| (score, id)))
+        .collect();
+    ranked.sort_unstable_by_key(|&(score, id)| (std::cmp::Reverse(score), id));
+    matches.clear();
+    matches.extend(ranked.into_iter().map(|(_, id)| id));
+}

@@ -1,0 +1,42 @@
+set -gx PRUN_HOOK_ACTIVE 1
+set -gx PRUN_HISTORY_SHELL fish
+
+function __prun_run_with_history
+  if test -n "$fish_private_mode"; or begin; set -q fish_history; and test -z "$fish_history"; end
+    set -lx CCOMMAND_NO_HISTORY 1
+    command $argv
+    return $status
+  end
+  set -l session fish
+  if set -q fish_history
+    set session "$fish_history"
+  end
+  set -lx fish_history "$session"
+  set -lx CCOMMAND_DIRECT_HISTORY 1
+  command $argv
+  set -l result $status
+  for value in "$CCOMMAND_NO_HISTORY" "$NO_HISTORY"
+    switch (string lower -- "$value")
+      case 1 true yes
+        return $result
+    end
+  end
+  builtin history merge
+  return $result
+end
+
+function prun
+  __prun_run_with_history PI_BIN_PLACEHOLDER $argv
+end
+
+function pfind
+  __prun_run_with_history pfind $argv
+end
+
+function pi
+  __prun_run_with_history pi $argv
+end
+
+function pil
+  __prun_run_with_history pil $argv
+end

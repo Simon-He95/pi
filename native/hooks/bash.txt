@@ -1,0 +1,58 @@
+export PRUN_HOOK_ACTIVE=1
+export PRUN_HISTORY_SHELL=bash
+prun() {
+  local -a cmd=(PI_BIN_PLACEHOLDER)
+  command "${cmd[@]}" "$@"
+}
+__prun_sync_history() {
+  local history_disable
+  for history_disable in "${CCOMMAND_NO_HISTORY:-}" "${NO_HISTORY:-}"; do
+    case "$history_disable" in
+      1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return ;;
+    esac
+  done
+  local history_hint=${CCOMMAND_HISTORY_HINT:-${XDG_CACHE_HOME:-$HOME/.cache}/ccommand/last-history}
+  if [[ ! -f $history_hint ]]; then
+    return
+  fi
+  local line
+  line=$(<"$history_hint")
+  local hint_ts="${line%%$'\t'*}"
+  local hint_cmd="${line#*$'\t'}"
+  if [[ -z $hint_ts || $hint_ts == "$line" ]]; then
+    hint_cmd="$line"
+    hint_ts=""
+  fi
+  if [[ -n $hint_ts && $hint_ts == "${__PRUN_HISTORY_HINT_TS:-}" ]]; then
+    return
+  fi
+  __PRUN_HISTORY_HINT_TS=$hint_ts
+  if [[ $hint_cmd != pfind* && $hint_cmd != prun* && $hint_cmd != pi && $hint_cmd != pi\ * && $hint_cmd != pil && $hint_cmd != pil\ * && $hint_cmd != npm\ install* && $hint_cmd != pnpm\ add* && $hint_cmd != pnpm\ install* && $hint_cmd != yarn\ add* && $hint_cmd != yarn\ install* && $hint_cmd != bun\ add* && $hint_cmd != bun\ install* ]]; then
+    return
+  fi
+  history -n
+  local last_line
+  last_line=$(history 1)
+  local last_cmd
+  last_cmd=$(printf "%s" "$last_line" | sed -E "s/^[[:space:]]*[0-9]+[[:space:]]*//")
+  if [[ $last_cmd == "$hint_cmd" ]]; then
+    return
+  fi
+  if [[ $last_cmd == prun || $last_cmd == prun\ * || $last_cmd == pfind || $last_cmd == pfind\ * || $last_cmd == pi || $last_cmd == pi\ * || $last_cmd == pil || $last_cmd == pil\ * ]]; then
+    local last_num
+    last_num=$(printf "%s" "$last_line" | sed -E "s/^[[:space:]]*([0-9]+).*/\1/")
+    if [[ -n $last_num ]]; then
+      history -d "$last_num" 2>/dev/null
+    fi
+  fi
+  history -s -- "$hint_cmd"
+}
+
+if [[ -z "${__PRUN_PROMPT_INSTALLED:-}" ]]; then
+  __PRUN_PROMPT_INSTALLED=1
+  if [[ -n "${PROMPT_COMMAND:-}" ]]; then
+    PROMPT_COMMAND="__prun_sync_history;${PROMPT_COMMAND}"
+  else
+    PROMPT_COMMAND="__prun_sync_history"
+  fi
+fi
