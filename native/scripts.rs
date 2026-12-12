@@ -302,6 +302,17 @@ pub fn run_scripts(
             if let Some(status) = run_file(command, cwd, &request, &args)? {
                 return Ok(status);
             }
+            if !find && package_root.is_none() && tasks.is_empty() {
+                println!(
+                    "{}",
+                    if picker::zh() {
+                        "当前目录并未找到 package.json 文件"
+                    } else {
+                        "package.json file not found in current directory"
+                    }
+                );
+                return Ok(0);
+            }
             return Err(if request.is_empty() {
                 "No scripts found".into()
             } else {

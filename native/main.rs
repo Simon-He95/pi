@@ -237,7 +237,8 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
         _ => {}
     }
     let cwd = env::current_dir()?;
-    let package_root = project::ancestor(&cwd, "package.json");
+    let manifest_path = cwd.join("package.json");
+    let package_root = manifest_path.is_file().then_some(cwd.as_path());
     if matches!(command, "prun" | "pfind") {
         history::auto_init();
     }
@@ -246,7 +247,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
     } else {
         (Flags::default(), std::mem::take(&mut args))
     };
-    if (flags.choose || flags.forget || flags.inspect) && !cwd.join("package.json").is_file() {
+    if (flags.choose || flags.forget || flags.inspect) && package_root.is_none() {
         println!(
             "{}",
             if picker::zh() {
@@ -312,8 +313,22 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
         }
     }
 
+    if command == "pinit" {
+        println!("Initializing project...");
+    }
+    if matches!(
+        command,
+        "pi" | "pci" | "pio" | "pil" | "pui" | "pinit" | "pix"
+    ) {
+        if package_root.is_none() {
+            return Err(format!("{} is not a file", manifest_path.display()).into());
+        }
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&manifest_path)?)
+            .map_err(|error| format!("Could not read {}: {error}", manifest_path.display()))?;
+    }
+
     match command {
-        "prun" | "pfind" => scripts::run_scripts(command, &cwd, package_root.as_deref(), args),
+        "prun" | "pfind" => scripts::run_scripts(command, &cwd, package_root, args),
         "pa" | "pu" => {
             let delegate = if command == "pa" { "na" } else { "nu" };
             eprintln!("[pi] `{command}` is deprecated. Use `{delegate}` directly.");
@@ -325,17 +340,14 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
             }
             run(delegate, &args, &cwd)
         }
-        "pinit" => {
-            println!("Initializing project...");
-            run(
-                match project::detected(&cwd).as_str() {
-                    tool @ ("yarn" | "pnpm") => tool,
-                    _ => "npm",
-                },
-                &["init".into(), "-y".into()],
-                &cwd,
-            )
-        }
+        "pinit" => run(
+            match project::detected(&cwd).as_str() {
+                tool @ ("yarn" | "pnpm") => tool,
+                _ => "npm",
+            },
+            &["init".into(), "-y".into()],
+            &cwd,
+        ),
         "pix" => run(
             if project::detected(&cwd) == "bun" {
                 "bunx"
@@ -356,7 +368,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
             if flags.inspect || ((flags.choose || flags.forget) && args.is_empty()) {
                 return Ok(0);
             }
-            dependencies(command, &tool, &cwd, package_root.as_deref(), args)
+            dependencies(command, &tool, &cwd, package_root, args)
         }
         _ => Err(format!("Unknown command {command}; run pi -h for help").into()),
     }

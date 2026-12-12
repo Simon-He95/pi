@@ -198,6 +198,46 @@ mod unix {
     }
 
     #[test]
+    fn rejects_node_mutations_outside_a_package_without_invoking_the_manager() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let parent = root.join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(parent.join("package.json"), "{}").unwrap();
+        for tool in ["npm", "npx"] {
+            fake(root, tool, "touch invoked; exit 99");
+        }
+        for args in [
+            &["pi", "react"][..],
+            &["pci", "react"],
+            &["pil", "react"],
+            &["pio", "react"],
+            &["pui", "react"],
+            &["pix", "react"],
+            &["pinit"],
+        ] {
+            let result = command(root, &child).args(args).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{args:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("package.json"));
+        }
+        assert!(!child.join("invoked").exists());
+        let result = command(root, &child)
+            .args(["prun", "dev"])
+            .output()
+            .unwrap();
+        assert!(output(result).contains("package.json file not found in current directory"));
+
+        fs::write(child.join("package.json"), "{ broken").unwrap();
+        let result = command(root, &child)
+            .args(["pi", "react"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(!child.join("invoked").exists());
+    }
+
+    #[test]
     fn aliases_report_missing_delegates_and_forward_args() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
