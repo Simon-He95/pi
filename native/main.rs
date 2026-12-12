@@ -310,16 +310,25 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
         "pa" | "pu" => {
             let delegate = if command == "pa" { "na" } else { "nu" };
             eprintln!("[pi] `{command}` is deprecated. Use `{delegate}` directly.");
+            if find_program(delegate).is_none() {
+                return Err(format!(
+                    "`{command}` delegates to `{delegate}`, but `{delegate}` is not installed."
+                )
+                .into());
+            }
             run(delegate, &args, &cwd)
         }
-        "pinit" => run(
-            match project::detected(&cwd).as_str() {
-                tool @ ("yarn" | "pnpm") => tool,
-                _ => "npm",
-            },
-            &["init".into(), "-y".into()],
-            &cwd,
-        ),
+        "pinit" => {
+            println!("Initializing project...");
+            run(
+                match project::detected(&cwd).as_str() {
+                    tool @ ("yarn" | "pnpm") => tool,
+                    _ => "npm",
+                },
+                &["init".into(), "-y".into()],
+                &cwd,
+            )
+        }
         "pix" => run(
             if project::detected(&cwd) == "bun" {
                 "bunx"
@@ -404,10 +413,15 @@ fn dependencies(
         args.insert(0, if tool == "npm" { "uninstall" } else { "remove" }.into());
         return progress::run_dependency(tool, &args, cwd, false).map(|(status, _)| status);
     }
-    let action = if tool == "npm" || !args.iter().any(|arg| !arg.starts_with('-')) {
-        "install"
+    let add = if command == "pio" {
+        !args.is_empty()
     } else {
+        args.iter().any(|arg| !arg.starts_with('-'))
+    };
+    let action = if tool != "npm" && add {
         "add"
+    } else {
+        "install"
     };
     if command == "pil" {
         let mut shortcut = std::iter::once("pil".into())

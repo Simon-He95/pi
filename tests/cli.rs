@@ -162,6 +162,36 @@ mod unix {
     }
 
     #[test]
+    fn aliases_report_missing_delegates_and_forward_args() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        let run = |args: &[&str]| {
+            command(root, root)
+                .env("PATH", root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        for (alias, delegate) in [("pa", "na"), ("pu", "nu")] {
+            let missing = run(&[alias]);
+            assert_eq!(missing.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&missing.stderr)
+                .contains(&format!("`{delegate}` is not installed")));
+            fake(root, delegate, "printf '<%s>\\n' \"$@\"");
+            assert_eq!(
+                output(run(&[alias, "--flag", "two words"])),
+                "<--flag>\n<two words>\n"
+            );
+        }
+        fake(root, "npm", "printf '<%s>\\n' \"$@\"");
+        assert_eq!(
+            output(run(&["pinit"])),
+            "Initializing project...\n<init>\n<-y>\n"
+        );
+    }
+
+    #[test]
     fn normalizes_workspace_flags_and_preserves_child_arguments() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
@@ -188,6 +218,10 @@ mod unix {
         assert_eq!(
             run(nested.as_path(), &["pio", "name"]),
             "add\nname\n--prefer-offline\n"
+        );
+        assert_eq!(
+            run(nested.as_path(), &["pio", "--ignore-scripts"]),
+            "add\n--ignore-scripts\n--prefer-offline\n"
         );
         fs::remove_file(root.join("pnpm-workspace.yaml")).unwrap();
         fs::write(root.join("yarn.lock"), "").unwrap();
