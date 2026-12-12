@@ -1,9 +1,23 @@
 export PRUN_HOOK_ACTIVE=1
 export PRUN_HISTORY_SHELL=zsh
+__PRUN_NATIVE_BIN=PI_NATIVE_PLACEHOLDER
 prun() {
+  if [[ -x "$__PRUN_NATIVE_BIN" ]]; then
+    command "$__PRUN_NATIVE_BIN" prun "$@"
+    return $?
+  fi
   local -a cmd=(PI_BIN_PLACEHOLDER)
   command "${cmd[@]}" "$@"
 }
+if ! typeset -f pfind >/dev/null; then
+  function pfind {
+    if [[ -x "$__PRUN_NATIVE_BIN" ]]; then
+      command "$__PRUN_NATIVE_BIN" pfind "$@"
+    else
+      command pfind "$@"
+    fi
+  }
+fi
 __prun_sync_history() {
   local history_disable
   for history_disable in "${CCOMMAND_NO_HISTORY:-}" "${NO_HISTORY:-}"; do

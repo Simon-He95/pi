@@ -148,12 +148,20 @@ pub fn init(args: &[String]) -> Result<()> {
     let shell = args.first().map_or_else(shell, |name| {
         name.to_ascii_lowercase().trim_end_matches(".exe").into()
     });
-    let bin = args
+    let override_bin = args
         .get(1)
         .filter(|arg| !arg.is_empty())
         .cloned()
-        .or_else(|| env::var("PRUN_BIN").ok().filter(|arg| !arg.is_empty()))
-        .unwrap_or_else(|| "prun".into());
+        .or_else(|| env::var("PRUN_BIN").ok().filter(|arg| !arg.is_empty()));
+    let bin = override_bin.as_deref().unwrap_or("prun");
+    let native = if override_bin.is_none() {
+        env::current_exe()
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let template = match shell.as_str() {
         "zsh" => include_str!("hooks/zsh.txt"),
         "bash" => include_str!("hooks/bash.txt"),
@@ -161,24 +169,24 @@ pub fn init(args: &[String]) -> Result<()> {
         "powershell" | "pwsh" => include_str!("hooks/pwsh.txt"),
         _ => return Err(format!("Unsupported shell: {shell}").into()),
     };
-    let words = shlex::split(&bin).ok_or("Invalid PRUN_BIN")?;
+    let words = shlex::split(bin).ok_or("Invalid PRUN_BIN")?;
+    let (placeholder, separator) = if matches!(shell.as_str(), "powershell" | "pwsh") {
+        ("'PI_BIN_PLACEHOLDER'", ", ")
+    } else {
+        ("PI_BIN_PLACEHOLDER", " ")
+    };
     let quoted = words
         .iter()
         .map(|word| quote_for_shell(word, &shell))
-        .collect::<Vec<_>>();
-    if matches!(shell.as_str(), "powershell" | "pwsh") {
-        print!(
-            "{}",
-            template
-                .replace("PI_SHELL_PLACEHOLDER", &shell)
-                .replace("'PI_BIN_PLACEHOLDER'", &quoted.join(", "))
-        );
-    } else {
-        print!(
-            "{}",
-            template.replace("PI_BIN_PLACEHOLDER", &quoted.join(" "))
-        );
-    }
+        .collect::<Vec<_>>()
+        .join(separator);
+    let hook = template
+        .replace("PI_SHELL_PLACEHOLDER", &shell)
+        .split("PI_NATIVE_PLACEHOLDER")
+        .map(|part| part.replace(placeholder, &quoted))
+        .collect::<Vec<_>>()
+        .join(&quote_for_shell(&native, &shell));
+    print!("{hook}");
     Ok(())
 }
 
@@ -250,7 +258,14 @@ pub fn quote(arg: &str) -> String {
 
 fn quote_for_shell(arg: &str, shell: &str) -> String {
     match shell {
-        "powershell" | "pwsh" => format!("'{}'", arg.replace('\'', "''")),
+        "powershell" | "pwsh" => format!(
+            "'{}'",
+            arg.replace('\'', "''")
+                .replace('‘', "‘‘")
+                .replace('’', "’’")
+                .replace('‚', "‚‚")
+                .replace('‛', "‛‛")
+        ),
         "fish" => format!("'{}'", arg.replace('\\', "\\\\").replace('\'', "\\'")),
         _ => quote(arg),
     }

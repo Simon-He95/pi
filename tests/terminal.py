@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import platform
 import pty
 import select
 import signal
@@ -69,6 +70,7 @@ def main():
         }
         for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT", "NO_COLOR", "CCOMMAND_NO_MOUSE"):
             test_env.pop(name, None)
+        test_env.pop("PRUN_BIN", None)
         package = {
             "name": "terminal-smoke",
             "scripts": {
@@ -92,9 +94,30 @@ def main():
             terminal.child.send_signal(signal.SIGTERM)
             terminal.read_until(b"\x1b[?1049l")
 
-        with Terminal(["node", repo / "prun.mjs"], root, test_env) as terminal:
+        arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+        native = repo / "dist" / f"{platform.system().lower()}-{arch}" / "pi-native"
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGWINCH})
+        try:
+            terminal = Terminal([native, "prun"], root, test_env, status=-signal.SIGHUP)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        with terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.child.send_signal(signal.SIGHUP)
+            terminal.read_until(b"\x1b[?1049l")
+
+        hook = subprocess.check_output(["node", repo / "prun.mjs", "--init", "bash"], env=test_env, text=True)
+        shell = subprocess.check_output(
+            ["bash", "-O", "expand_aliases", "-c", 'alias pfind="echo alias-kept"\neval "$HOOK" && pfind'],
+            env={**test_env, "HOOK": hook}, text=True,
+        )
+        assert shell == "alias-kept\n"
+
+        with Terminal([native, "prun"], root, test_env) as terminal:
             terminal.read_until(b"Esc Cancel")
             terminal.resize(12, 60)
+            terminal.child.send_signal(signal.SIGWINCH)
+            terminal.read_until(b"\x1b[12;1H3/3")
             terminal.send("\x1b[200~中文\x1b[201~".encode())
             redraw = terminal.read_until(b"1/3")
             assert b"\x1b[48;5;23m\x1b[38;5;255m\x1b[1m" + "中文".encode() in redraw

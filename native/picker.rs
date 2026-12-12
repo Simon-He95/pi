@@ -10,7 +10,10 @@ use crossterm::{
     },
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use std::io::{self, IsTerminal, Write};
+use std::{
+    borrow::Cow,
+    io::{self, IsTerminal, Write},
+};
 use unicode_width::UnicodeWidthChar;
 
 #[cfg(unix)]
@@ -29,6 +32,8 @@ pub fn install_signal_handlers() -> io::Result<()> {
             low_level::register(signal, move || {
                 if ACTIVE.load(Ordering::Relaxed) {
                     SIGNAL.store(signal, Ordering::Relaxed);
+                    // Wake Crossterm's blocking reader so the main thread can restore the tty.
+                    let _ = low_level::raise(SIGWINCH);
                 } else {
                     let _ = low_level::emulate_default_handler(signal);
                 }
@@ -117,11 +122,15 @@ impl Mode {
     }
 }
 
-struct Screen(bool);
+struct Screen {
+    mouse: bool,
+    #[cfg(unix)]
+    signal_mask: libc::sigset_t,
+}
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        if self.0 {
+        if self.mouse {
             let _ = execute!(io::stdout(), DisableMouseCapture);
         }
         let _ = execute!(
@@ -133,7 +142,12 @@ impl Drop for Screen {
         );
         let _ = terminal::disable_raw_mode();
         #[cfg(unix)]
-        ACTIVE.store(false, Ordering::Relaxed);
+        {
+            ACTIVE.store(false, Ordering::Relaxed);
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &self.signal_mask, std::ptr::null_mut());
+            }
+        }
     }
 }
 
@@ -144,19 +158,52 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
     let labels: Vec<_> = options
         .iter()
         .map(|label| {
-            label
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect::<String>()
+            if label.chars().any(char::is_control) {
+                Cow::Owned(
+                    label
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .collect::<String>(),
+                )
+            } else {
+                Cow::Borrowed(label.as_str())
+            }
         })
         .collect();
-    let searchable: Vec<_> = labels.iter().map(|label| label.to_lowercase()).collect();
-    #[cfg(unix)]
-    ACTIVE.store(true, Ordering::Relaxed);
+    let searchable: Vec<_> = labels
+        .iter()
+        .map(|label| {
+            if label.is_ascii() && !label.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Cow::Borrowed(label.as_ref())
+            } else {
+                Cow::Owned(label.to_lowercase())
+            }
+        })
+        .collect();
     let multiple = mode == Mode::Multiple;
     let script = mode == Mode::Script;
     let mouse = script && !crate::history::enabled("CCOMMAND_NO_MOUSE");
-    let _screen = Screen(mouse);
+    #[cfg(unix)]
+    let signal_mask = unsafe {
+        // The picker needs SIGWINCH even if its parent blocked it.
+        let mut wakeup = std::mem::MaybeUninit::uninit();
+        let mut previous = std::mem::MaybeUninit::uninit();
+        libc::sigemptyset(wakeup.as_mut_ptr());
+        libc::sigaddset(wakeup.as_mut_ptr(), libc::SIGWINCH);
+        let result =
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, wakeup.as_ptr(), previous.as_mut_ptr());
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        previous.assume_init()
+    };
+    let _screen = Screen {
+        mouse,
+        #[cfg(unix)]
+        signal_mask,
+    };
+    #[cfg(unix)]
+    ACTIVE.store(true, Ordering::Relaxed);
     terminal::enable_raw_mode()?;
     let mut out = io::stdout().lock();
     execute!(out, EnterAlternateScreen, Show)?;
@@ -174,12 +221,24 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
     let mut input_cursor = 0;
     let mut selected = vec![false; options.len()];
     let mut matches: Vec<_> = (0..options.len()).collect();
+    let mut ranked = Vec::new();
+    let mut last_query = String::new();
     let mut cursor = 0usize;
     let mut offset = 0usize;
     let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut previous_size = None;
     let colors = std::env::var_os("NO_COLOR").is_none();
+    #[cfg(unix)]
+    let mut reader_ready = false;
     loop {
         let (width, height) = terminal::size()?;
+        if previous_size
+            .replace((width, height))
+            .is_some_and(|size| size != (width, height))
+        {
+            queue!(out, Clear(ClearType::All))?;
+            previous.clear();
+        }
         let limit = usize::from(height.saturating_sub(3));
         if limit > 0 {
             offset = offset.min(cursor).max((cursor + 1).saturating_sub(limit));
@@ -241,7 +300,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             };
         }
         let mut color = Color::Reset;
-        let lower_query = input.to_lowercase();
+        let lower_query = last_query.as_str();
         let mut marks = Vec::with_capacity(rows.len());
         for (y, row) in rows.iter_mut().enumerate() {
             let mut remaining = usize::from(width.saturating_sub(1));
@@ -259,7 +318,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             if colors && !lower_query.trim().is_empty() && y >= 2 && y + 1 < usize::from(height) {
                 if let Some(&id) = matches.get(offset + y - 2) {
                     let mut matched = Vec::new();
-                    mode.matches(&searchable[id], &lower_query, |position| {
+                    mode.matches(&searchable[id], lower_query, |position| {
                         matched.push(position)
                     });
                     matched.sort_unstable();
@@ -364,7 +423,17 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
         previous = rows.into_iter().zip(marks).collect();
 
         #[cfg(unix)]
-        let event = loop {
+        if !reader_ready {
+            event::poll(std::time::Duration::ZERO)?;
+            reader_ready = true;
+            // Repeat any wakeup sent before Crossterm installed its handler.
+            if SIGNAL.load(Ordering::Relaxed) != 0 || terminal::size()? != (width, height) {
+                signal_hook::low_level::raise(libc::SIGWINCH)?;
+            }
+        }
+        let event = event::read();
+        #[cfg(unix)]
+        {
             let signal = SIGNAL.load(Ordering::Relaxed);
             if signal != 0 {
                 drop(out);
@@ -372,18 +441,11 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 signal_hook::low_level::emulate_default_handler(signal)?;
                 std::process::exit(128 + signal);
             }
-            if event::poll(std::time::Duration::from_millis(50))? {
-                break event::read()?;
-            }
-        };
-        #[cfg(windows)]
-        let event = event::read()?;
+        }
+        let event = event?;
 
+        let mut query_changed = false;
         match event {
-            Event::Resize(_, _) => {
-                queue!(out, Clear(ClearType::All))?;
-                previous.clear();
-            }
             Event::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::ScrollUp => cursor = cursor.saturating_sub(1),
                 MouseEventKind::ScrollDown => {
@@ -396,8 +458,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 let count = pasted.len();
                 query.splice(input_cursor..input_cursor, pasted);
                 input_cursor += count;
-                refilter(&searchable, &query, &mut matches, mode);
-                cursor = 0;
+                query_changed = true;
             }
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Esc if query.is_empty() => return Ok(Vec::new()),
@@ -407,8 +468,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 {
                     query.clear();
                     input_cursor = 0;
-                    refilter(&searchable, &query, &mut matches, mode);
-                    cursor = 0;
+                    query_changed = true;
                 }
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(Vec::new());
@@ -441,8 +501,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                     if let Some(&id) = matches.get(cursor) {
                         query = labels[id].chars().collect();
                         input_cursor = query.len();
-                        refilter(&searchable, &query, &mut matches, mode);
-                        cursor = 0;
+                        query_changed = true;
                     }
                 }
                 KeyCode::Left => input_cursor = input_cursor.saturating_sub(1),
@@ -464,35 +523,64 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
                 {
                     query.insert(input_cursor, ch);
                     input_cursor += 1;
-                    refilter(&searchable, &query, &mut matches, mode);
-                    cursor = 0;
+                    query_changed = true;
                 }
                 KeyCode::Backspace if input_cursor > 0 => {
                     input_cursor -= 1;
                     query.remove(input_cursor);
-                    refilter(&searchable, &query, &mut matches, mode);
-                    cursor = 0;
+                    query_changed = true;
                 }
                 KeyCode::Delete if input_cursor < query.len() => {
                     query.remove(input_cursor);
-                    refilter(&searchable, &query, &mut matches, mode);
-                    cursor = 0;
+                    query_changed = true;
                 }
                 _ => {}
             },
             _ => {}
         }
+        if query_changed {
+            refilter(
+                &searchable,
+                &query,
+                &mut matches,
+                &mut ranked,
+                &mut last_query,
+                mode,
+            );
+            cursor = 0;
+        }
     }
 }
 
-fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>, mode: Mode) {
+fn refilter(
+    labels: &[Cow<'_, str>],
+    query: &[char],
+    matches: &mut Vec<usize>,
+    ranked: &mut Vec<(i64, usize)>,
+    last_query: &mut String,
+    mode: Mode,
+) {
     let query = query.iter().collect::<String>().to_lowercase();
-    let mut ranked: Vec<_> = labels
-        .iter()
-        .enumerate()
-        .filter_map(|(id, label)| mode.matches(label, &query, |_| {}).map(|score| (score, id)))
-        .collect();
-    ranked.sort_unstable_by_key(|&(score, id)| (std::cmp::Reverse(score), id));
-    matches.clear();
-    matches.extend(ranked.into_iter().map(|(_, id)| id));
+    if query == *last_query {
+        return;
+    }
+    ranked.clear();
+    if query.is_empty() {
+        matches.clear();
+        matches.extend(0..labels.len());
+    } else {
+        let score = |id: usize| {
+            mode.matches(labels[id].as_ref(), &query, |_| {})
+                .map(|score| (score, id))
+        };
+        if query.starts_with(last_query.as_str()) {
+            ranked.extend(matches.iter().copied().filter_map(score));
+        } else {
+            ranked.extend((0..labels.len()).filter_map(score));
+        }
+        ranked.sort_unstable_by_key(|&(score, id)| (std::cmp::Reverse(score), id));
+        matches.clear();
+        matches.extend(ranked.iter().map(|&(_, id)| id));
+    }
+    *last_query = query;
 }

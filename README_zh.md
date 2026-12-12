@@ -131,6 +131,8 @@ pi --list-tools --json
 
 `prun` 和 `pfind` 可以把模糊选择出的命令立即写入当前 shell 历史记录。
 
+Bash、Zsh 和 Fish 的 hook 可以让 `prun`、`pfind` 直接启动原生二进制。PowerShell 的 hook 为 `prun` 提供同样的启动路径。移动 npm 安装目录后，请重新加载 hook。
+
 手动启用：
 
 ```bash
