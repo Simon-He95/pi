@@ -581,11 +581,37 @@ esac"#,
         .unwrap();
         assert_eq!(
             output(run("start:app")),
-            "<workspace>\n<app>\n<start:app>\n"
+            "<workspace>\n<app>\n<run>\n<start:app>\n"
         );
         for script in ["start:example", "start:outside"] {
             assert!(!run(script).status.success());
         }
+    }
+
+    #[test]
+    fn yarn_runs_package_scripts_even_when_they_share_builtin_command_names() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let app = root.join("packages/app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(root.join("yarn.lock"), "").unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*"],"scripts":{"version":"echo root"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            app.join("package.json"),
+            r#"{"name":"app","version":"1.0.0","scripts":{"version":"echo app"}}"#,
+        )
+        .unwrap();
+        fake(root, "yarn", "printf '<%s>\\n' \"$@\"");
+        let run = |args: &[&str]| output(command(root, root).args(args).output().unwrap());
+        assert_eq!(run(&["prun", "version"]), "<run>\n<version>\n");
+        assert_eq!(
+            run(&["pfind", "app", "version", "--", "--args", "two words"]),
+            "<workspace>\n<app>\n<run>\n<version>\n<--args>\n<two words>\n"
+        );
     }
 
     #[test]

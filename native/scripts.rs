@@ -405,6 +405,9 @@ pub fn run_scripts(
         }
         child.push(task.package.clone());
     }
+    if tool == "yarn" {
+        child.push("run".into());
+    }
     child.push(task.name.clone());
     if args.first().is_some_and(|arg| arg == "--") {
         args.remove(0);
