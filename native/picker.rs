@@ -226,11 +226,19 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
     let mut cursor = 0usize;
     let mut offset = 0usize;
     let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut previous_size = None;
     let colors = std::env::var_os("NO_COLOR").is_none();
     #[cfg(unix)]
     let mut reader_ready = false;
     loop {
         let (width, height) = terminal::size()?;
+        if previous_size
+            .replace((width, height))
+            .is_some_and(|size| size != (width, height))
+        {
+            queue!(out, Clear(ClearType::All))?;
+            previous.clear();
+        }
         let limit = usize::from(height.saturating_sub(3));
         if limit > 0 {
             offset = offset.min(cursor).max((cursor + 1).saturating_sub(limit));
@@ -419,7 +427,7 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             event::poll(std::time::Duration::ZERO)?;
             reader_ready = true;
             // Repeat any wakeup sent before Crossterm installed its handler.
-            if SIGNAL.load(Ordering::Relaxed) != 0 {
+            if SIGNAL.load(Ordering::Relaxed) != 0 || terminal::size()? != (width, height) {
                 signal_hook::low_level::raise(libc::SIGWINCH)?;
             }
         }
@@ -438,10 +446,6 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
 
         let mut query_changed = false;
         match event {
-            Event::Resize(_, _) => {
-                queue!(out, Clear(ClearType::All))?;
-                previous.clear();
-            }
             Event::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::ScrollUp => cursor = cursor.saturating_sub(1),
                 MouseEventKind::ScrollDown => {
