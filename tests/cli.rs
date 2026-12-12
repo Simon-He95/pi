@@ -57,6 +57,39 @@ fn detects_the_manager_declared_in_package_json_without_a_lockfile() {
 }
 
 #[test]
+fn uses_legacy_precedence_for_conflicting_lockfiles_and_localizes_inspection() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("package.json"), "{}").unwrap();
+    let unconfirmed = status(root, &["--choose-tool=bun", "--show-tool", "--json"]);
+    assert_eq!(unconfirmed["tool"], "npm");
+    assert_eq!(unconfirmed["source"], "detected-tool");
+    fs::write(root.join("package-lock.json"), "").unwrap();
+    fs::write(root.join("bun.lock"), "").unwrap();
+    let snapshot = status(root, &["--show-tool", "--json"]);
+    assert_eq!(snapshot["detected"], "npm");
+    assert_eq!(snapshot["tool"], "npm");
+    fs::write(root.join("bun.lockb"), "").unwrap();
+    assert_eq!(status(root, &["--show-tool", "--json"])["tool"], "bun");
+    fs::remove_file(root.join("bun.lock")).unwrap();
+    fs::remove_file(root.join("bun.lockb")).unwrap();
+    fs::write(root.join("lerna.json"), "{}").unwrap();
+    assert_eq!(status(root, &["--show-tool", "--json"])["tool"], "yarn");
+
+    let localized = Command::new(env!("CARGO_BIN_EXE_pi-native"))
+        .current_dir(root)
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("PI_DEFAULT")
+        .env("PI_Lang", "zh")
+        .args(["pi", "--show-tool", "--json"])
+        .output()
+        .unwrap();
+    let localized: Value = serde_json::from_str(&output(localized)).unwrap();
+    assert_eq!(localized["sourceLabel"], "当前只检测到一种包管理器标记");
+}
+
+#[test]
 fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
@@ -75,6 +108,9 @@ fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
     assert_eq!(snapshot["candidates"][1]["tool"], "bun");
     let picked = status(root, &["--choose-tool", "bun", "--show-tool", "--json"]);
     assert_eq!(picked["source"], "saved-preference");
+    assert!(output(invoke(&nested, "pi", &["--show-tool", "--json"]))
+        .contains("only available for package-manager selection in Node projects"));
+    fs::write(nested.join("package.json"), "{}").unwrap();
     // Invoke from a child in the same workspace with the original configuration directory.
     let child = Command::new(env!("CARGO_BIN_EXE_pi-native"))
         .current_dir(&nested)

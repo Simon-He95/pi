@@ -61,37 +61,35 @@ pub struct Flags {
 }
 
 pub fn detected(cwd: &Path) -> String {
-    if let Some(manager) = ancestor(cwd, "package.json")
-        .and_then(|dir| read_json(&dir.join("package.json")))
-        .and_then(|pkg| {
-            let spec = pkg["packageManager"].as_str()?;
-            let name = spec.split('@').next()?.trim_start_matches(['~', '^']);
-            (!name.is_empty()).then(|| name.to_owned())
-        })
-    {
+    if let Some(manager) = read_json(&cwd.join("package.json")).and_then(|pkg| {
+        pkg["packageManager"]
+            .as_str()
+            .and_then(|spec| spec.split('@').next())
+            .filter(|name| !name.is_empty())
+            .map(|name| name.replacen(['~', '^'], "", 1))
+    }) {
         return manager;
     }
     if cwd.join("bun.lockb").is_file() {
-        return "bun".into();
-    }
-    TOOLS
+        "bun"
+    } else if ["pnpm-lock.yaml", "pnpm-workspace.yaml"]
         .iter()
-        .find_map(|(tool, indicators)| {
-            cwd.ancestors()
-                .any(|dir| indicators.iter().any(|name| dir.join(name).is_file()))
-                .then_some(*tool)
-        })
-        .unwrap_or_else(|| {
-            if cwd.join("lerna.json").is_file() {
-                "yarn"
-            } else {
-                "npm"
-            }
-        })
-        .into()
+        .any(|name| cwd.join(name).is_file())
+    {
+        "pnpm"
+    } else if ["yarn.lock", "lerna.json"]
+        .iter()
+        .any(|name| cwd.join(name).is_file())
+    {
+        "yarn"
+    } else {
+        "npm"
+    }
+    .into()
 }
 
 pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
+    let zh = picker::zh();
     let candidates: Vec<_> = TOOLS
         .iter()
         .filter_map(|(tool, indicators)| {
@@ -142,26 +140,47 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
         if !flags.choose && !flags.json {
             println!(
                 "{}",
-                if removed {
-                    "Cleared the saved package-manager choice for this workspace."
-                } else {
-                    "No saved package-manager choice was found for this workspace."
+                match (removed, zh) {
+                    (true, true) => "已清除当前 workspace 保存的包管理器选择。",
+                    (true, false) => "Cleared the saved package-manager choice for this workspace.",
+                    (false, true) => "当前 workspace 没有保存的包管理器选择。",
+                    (false, false) =>
+                        "No saved package-manager choice was found for this workspace.",
                 }
             );
         }
     }
-    if preferences
+    if let Some(stale) = preferences
         .get(&key)
         .and_then(Value::as_str)
-        .is_some_and(|tool| !eligible(tool))
+        .filter(|tool| !eligible(tool))
     {
+        if !flags.json {
+            if zh {
+                println!("检测到之前保存的 {stale} 已不再适用于当前 workspace，已自动清除旧记录。");
+            } else {
+                println!("The saved {stale} choice no longer matches this workspace and was removed automatically.");
+            }
+        }
         preferences.remove(&key);
         dirty = true;
     }
     let mut selection = flags.preferred.clone();
     if let Some(tool) = &selection {
         if !candidates.is_empty() && !eligible(tool) {
-            return Err(format!("{tool} cannot be selected directly here.").into());
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.0)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(if zh {
+                format!("当前 workspace 可选的包管理器是: {names}，不能直接指定 {tool}。")
+            } else {
+                format!(
+                    "This workspace supports: {names}. {tool} cannot be selected directly here."
+                )
+            }
+            .into());
         }
     }
     let saved = preferences.get(&key).and_then(Value::as_str);
@@ -181,7 +200,11 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
             } else {
                 "single-candidate"
             };
-            tool = Some(fallback.unwrap_or(detected).into());
+            let resolved = fallback.unwrap_or(detected);
+            if flags.choose && !flags.inspect {
+                print_current_tool(resolved, zh);
+            }
+            tool = Some(resolved.into());
         } else if let Some(preferred) = default
             .as_deref()
             .filter(|name| !flags.choose && eligible(name))
@@ -213,7 +236,7 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
                     )
                 })
                 .collect();
-            let prompt = if picker::zh() {
+            let prompt = if zh {
                 "请选择当前 workspace 的包管理器"
             } else {
                 "Choose a package manager for this workspace"
@@ -224,12 +247,41 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
         }
     }
     if let Some(selected) = selection {
-        preferences.insert(key, json!(selected));
         if !flags.json {
-            println!("This workspace now uses {selected}, and the choice has been saved.");
+            match (flags.choose, zh) {
+                (true, true) => {
+                    println!("当前 workspace 已切换为使用 {selected}，并保存了这个选择。")
+                }
+                (true, false) => {
+                    println!("This workspace now uses {selected}, and the choice has been saved.")
+                }
+                (false, true) => println!("已为当前 workspace 记住 {selected} 作为包管理器。"),
+                (false, false) => {
+                    println!("Saved {selected} as the package manager for this workspace.")
+                }
+            }
         }
-        source = "saved-preference";
-        tool = Some(selected);
+        if flags.inspect && !eligible(&selected) {
+            preferences.remove(&key);
+            if !flags.json {
+                if zh {
+                    println!("检测到之前保存的 {selected} 已不再适用于当前 workspace，已自动清除旧记录。");
+                } else {
+                    println!("The saved {selected} choice no longer matches this workspace and was removed automatically.");
+                }
+            }
+            let fallback = default.as_deref().filter(|_| detected == "npm");
+            source = if fallback.is_some() {
+                "env-default"
+            } else {
+                "detected-tool"
+            };
+            tool = Some(fallback.unwrap_or(detected).into());
+        } else {
+            preferences.insert(key, json!(selected));
+            source = "saved-preference";
+            tool = Some(selected);
+        }
         dirty = true;
     }
     if dirty {
@@ -249,12 +301,17 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
                 json!({"tool": tool, "root": root, "indicators": indicators})
             }).collect::<Vec<_>>(),
         });
-        let label = match source {
-            "saved-preference" => "saved workspace choice",
-            "env-default" => "PI_DEFAULT fallback",
-            "single-candidate" => "single detected package-manager indicator",
-            "non-interactive-fallback" => "non-interactive fallback",
-            _ => "environment auto-detection",
+        let label = match (source, zh) {
+            ("saved-preference", true) => "已保存的 workspace 选择",
+            ("saved-preference", false) => "saved workspace choice",
+            ("env-default", true) => "PI_DEFAULT 兜底",
+            ("env-default", false) => "PI_DEFAULT fallback",
+            ("single-candidate", true) => "当前只检测到一种包管理器标记",
+            ("single-candidate", false) => "single detected package-manager indicator",
+            ("non-interactive-fallback", true) => "非交互终端下的临时兜底",
+            ("non-interactive-fallback", false) => "non-interactive fallback",
+            (_, true) => "环境自动检测结果",
+            (_, false) => "environment auto-detection",
         };
         if let Some(tool) = &tool {
             status["tool"] = json!(tool);
@@ -264,12 +321,64 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
         if flags.json {
             println!("{}", serde_json::to_string_pretty(&status)?);
         } else {
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.0)
+                .collect::<Vec<_>>()
+                .join(", ");
             if let Some(tool) = &tool {
-                println!("This workspace uses {tool} as the package manager.\nSource: {label}");
+                print_current_tool(tool, zh);
+                println!("{}: {label}", if zh { "来源" } else { "Source" });
             } else {
-                println!("Multiple package-manager indicators found. Run pi --choose-tool to save a choice.");
+                println!(
+                    "{}",
+                    if zh {
+                        "当前 workspace 还没有固定包管理器选择。"
+                    } else {
+                        "This workspace does not have a locked package-manager choice yet."
+                    }
+                );
+                if !flags.list {
+                    println!(
+                        "{}",
+                        if zh {
+                            "原因: 检测到了多个包管理器标记，且当前没有保存的选择。"
+                        } else {
+                            "Reason: Multiple package-manager indicators were found and no saved choice exists yet."
+                        }
+                    );
+                }
             }
-            if flags.list {
+            if !flags.list && !candidates.is_empty() {
+                println!("{}: {names}", if zh { "候选项" } else { "Candidates" });
+                if tool.is_none() {
+                    println!(
+                        "{}",
+                        if zh {
+                            "可执行 `pi --choose-tool` 来保存当前 workspace 的选择。"
+                        } else {
+                            "Run `pi --choose-tool` to save a choice for this workspace."
+                        }
+                    );
+                }
+            } else if flags.list && candidates.is_empty() {
+                println!(
+                    "{}",
+                    if zh {
+                        "当前 workspace 没有检测到明确的 lockfile / workspace 候选。"
+                    } else {
+                        "No explicit lockfile or workspace candidates were detected in this workspace."
+                    }
+                );
+            } else if flags.list {
+                println!(
+                    "{}",
+                    if zh {
+                        "候选工具:"
+                    } else {
+                        "Candidate tools:"
+                    }
+                );
                 for (tool, root, indicators) in &candidates {
                     println!(
                         "- {tool}\n  root: {}\n  indicators: {}",
@@ -285,6 +394,14 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
         }
     }
     Ok(tool)
+}
+
+fn print_current_tool(tool: &str, zh: bool) {
+    if zh {
+        println!("当前 workspace 使用 {tool} 作为包管理器。");
+    } else {
+        println!("This workspace uses {tool} as the package manager.");
+    }
 }
 
 pub fn install_flags(tool: &str, cwd: &Path, args: &mut Vec<String>) {

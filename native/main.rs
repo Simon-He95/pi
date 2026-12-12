@@ -246,8 +246,15 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
     } else {
         (Flags::default(), std::mem::take(&mut args))
     };
-    if (flags.choose || flags.forget || flags.inspect) && package_root.is_none() {
-        println!("This option is only available for package-manager selection in Node projects.");
+    if (flags.choose || flags.forget || flags.inspect) && !cwd.join("package.json").is_file() {
+        println!(
+            "{}",
+            if picker::zh() {
+                "当前命令仅在 Node 项目的包管理场景下可用。"
+            } else {
+                "This option is only available for package-manager selection in Node projects."
+            }
+        );
         return Ok(0);
     }
     if package_root.is_none() {
