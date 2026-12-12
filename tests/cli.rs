@@ -468,6 +468,25 @@ esac"#,
     }
 
     #[test]
+    fn make_selection_only_runs_declared_phony_targets() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("Makefile"),
+            "default:\n\t@true\n.PHONY: build \\\n  test\nbuild:\n\t@true\ntest:\n\t@true\n",
+        )
+        .unwrap();
+        fake(root, "make", "printf '<%s>\\n' \"$@\"");
+        let run = |args: &[&str]| command(root, root).args(args).output().unwrap();
+        assert_eq!(
+            output(run(&["prun", "b", "MODE=debug"])),
+            "<build>\n<MODE=debug>\n"
+        );
+        assert_eq!(output(run(&["prun", "test"])), "<test>\n");
+        assert!(!String::from_utf8_lossy(&run(&["prun", "default"]).stdout).contains("<default>"));
+    }
+
+    #[test]
     fn dispatches_go_rust_and_python_without_a_node_package() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
@@ -476,10 +495,18 @@ esac"#,
         }
         fs::write(root.join("main.go"), "").unwrap();
         let run = |args: &[&str]| output(command(root, root).args(args).output().unwrap());
-        assert!(run(&["prun"]).contains("main.go"));
+        assert_eq!(run(&["prun"]), "run\nmain.go\n");
+        assert_eq!(
+            run(&["prun", "main.go", "--args", "two words"]),
+            "run\nmain.go\n--args\ntwo words\n"
+        );
         fs::write(root.join("go.mod"), "").unwrap();
         assert_eq!(run(&["pi"]), "mod\ntidy\n");
-        assert!(run(&["prun"]).contains("main.go"));
+        assert_eq!(run(&["prun"]), "run\nmain.go\n");
+        assert_eq!(
+            run(&["prun", "main.go", "--args", "two words"]),
+            "run\nmain.go\n--args\ntwo words\n"
+        );
         fs::remove_file(root.join("go.mod")).unwrap();
         fs::remove_file(root.join("main.go")).unwrap();
         let nested = root.join("nested");
@@ -487,7 +514,11 @@ esac"#,
         fs::write(nested.join("Cargo.toml"), "").unwrap();
         assert_eq!(
             run(&["pbuild", "nested", "--release"]),
-            "build\n--release\n"
+            "build\n--manifest-path\nnested/Cargo.toml\n--release\n"
+        );
+        assert_eq!(
+            run(&["prun", "nested", "--", "two words"]),
+            "run\n--manifest-path\nnested/Cargo.toml\n--\ntwo words\n"
         );
         fs::write(root.join("example.py"), "").unwrap();
         assert!(run(&["prun", "example", "a b"]).contains("example.py\na b\n"));

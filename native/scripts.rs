@@ -155,30 +155,51 @@ pub fn run_scripts(
     } else {
         vec![root.join("package.json")]
     });
-    if tasks.is_empty() && root.join("Makefile").is_file() {
-        let source = fs::read_to_string(root.join("Makefile"))?;
-        tasks.extend(source.lines().filter_map(|line| {
-            let (target, _) = line.split_once(':')?;
-            (!target.is_empty()
-                && !target.starts_with('.')
-                && !target.contains(char::is_whitespace)
-                && !target.contains(['#', '=', '%', '$']))
-            .then(|| Task {
-                name: target.into(),
-                package: String::new(),
-                dir: root.into(),
-                body: String::new(),
-            })
-        }));
+    let makefile = root.join("Makefile");
+    let make = !find && package_root.is_none() && makefile.is_file();
+    if make {
+        let source = fs::read_to_string(makefile)?;
+        let mut declaration = false;
+        for line in source.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let targets = match line.strip_prefix(".PHONY:") {
+                Some(targets) => targets,
+                None if declaration => line,
+                None => continue,
+            };
+            declaration = targets.ends_with('\\');
+            for name in targets.trim_end_matches('\\').split_whitespace() {
+                if tasks.iter().any(|task| task.name == name) {
+                    continue;
+                }
+                let mut lines = source.lines();
+                let body = lines
+                    .find_map(|line| {
+                        let (target, dependencies) = line.split_once(':')?;
+                        (target.trim() == name).then_some(dependencies.trim())
+                    })
+                    .map(|dependencies| {
+                        if let Some((_, recipe)) = dependencies.split_once(';') {
+                            recipe.trim()
+                        } else if let Some(recipe) =
+                            lines.next().filter(|line| line.starts_with('\t'))
+                        {
+                            recipe.trim()
+                        } else {
+                            dependencies
+                        }
+                    })
+                    .unwrap_or_default();
+                tasks.push(Task {
+                    name: name.into(),
+                    package: String::new(),
+                    dir: root.into(),
+                    body: body.into(),
+                });
+            }
+        }
     }
-    let tool = if tasks
-        .first()
-        .is_some_and(|task| task.package.is_empty() && root.join("Makefile").is_file())
-    {
-        "make"
-    } else {
-        tool
-    };
+    let tool = if make { "make" } else { tool };
     let prompt = if picker::zh() {
         "请选择要执行的脚本"
     } else {

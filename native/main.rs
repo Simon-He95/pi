@@ -270,6 +270,13 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
                     if let Some(file) =
                         scripts::language_file(&cwd, args.first().map_or("", String::as_str), "go")
                     {
+                        let explicitly_absolute =
+                            args.first().is_some_and(|arg| Path::new(arg).is_absolute());
+                        let file = if explicitly_absolute {
+                            file.as_path()
+                        } else {
+                            file.strip_prefix(&cwd).unwrap_or(&file)
+                        };
                         let mut child = vec!["run".into(), file.to_string_lossy().into_owned()];
                         child.extend(args.into_iter().skip(1));
                         return run("go", &child, &cwd);
@@ -297,9 +304,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
                 }
             });
         if cargo {
-            if cargo_dir != cwd {
-                args.remove(0);
-            }
+            let subproject = (cargo_dir != cwd).then(|| args.remove(0));
             let action = match command {
                 "pi" => "install",
                 "pui" => "uninstall",
@@ -308,6 +313,18 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
                 "prun" | "pfind" => "run",
                 _ => return Err("The command is not supported in Rust projects".into()),
             };
+            if let Some(path) = subproject.filter(|_| matches!(action, "build" | "run")) {
+                let manifest = Path::new(&path).join("Cargo.toml");
+                args.splice(
+                    ..0,
+                    [
+                        action.into(),
+                        "--manifest-path".into(),
+                        manifest.to_string_lossy().into_owned(),
+                    ],
+                );
+                return run("cargo", &args, &cwd);
+            }
             args.insert(0, action.into());
             return run("cargo", &args, &cargo_dir);
         }
