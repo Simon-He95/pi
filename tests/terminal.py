@@ -61,10 +61,12 @@ def main():
         root = Path(path)
         test_env = {
             **os.environ, "CI": "", "PI_Lang": "en", "TERM": "xterm-256color", "HOME": path,
-            "SHELL": "/bin/bash", "CCOMMAND_NO_HISTORY": "1",
+            "SHELL": "/bin/bash", "BASH_VERSION": "5", "CCOMMAND_NO_HISTORY": "1",
             "PI_AUTO_INIT": "1", "PI_NO_AUTO_INIT": "1",
             "XDG_CONFIG_HOME": str(root / "config"),
         }
+        for name in ("FISH_VERSION", "ZSH_VERSION", "PRUN_NO_AUTO_INIT"):
+            test_env.pop(name, None)
         package = {
             "name": "terminal-smoke",
             "scripts": {

@@ -1,4 +1,4 @@
-use crate::{history, picker, project, run, Result};
+use crate::{find_program, history, picker, project, run, Result};
 use serde_json::Value;
 use std::{
     fs,
@@ -218,6 +218,13 @@ pub fn run_scripts(
     } else {
         String::new()
     };
+    if matches!(
+        Path::new(&request).extension().and_then(|ext| ext.to_str()),
+        Some("py" | "rs")
+    ) && cwd.join(&request).is_file()
+    {
+        return Ok(run_file(command, cwd, &request, &args)?.unwrap());
+    }
     let exact = tasks
         .iter()
         .filter(|task| task.name == request)
@@ -234,43 +241,8 @@ pub fn run_scripts(
     let task = match choices.as_slice() {
         [task] if !request.is_empty() => *task,
         [] => {
-            if !request.is_empty() || tasks.is_empty() {
-                if let Some(path) = language_file(cwd, &request, "py") {
-                    args.insert(0, path.to_string_lossy().into_owned());
-                    return run(if cfg!(windows) { "python" } else { "python3" }, &args, cwd);
-                }
-                if let Some(path) = ["js", "mjs", "cjs"].into_iter().find_map(|ext| {
-                    language_file(cwd, &request, ext).or_else(|| {
-                        let index = cwd.join(&request).join(format!("index.{ext}"));
-                        (!request.is_empty() && index.is_file()).then_some(index)
-                    })
-                }) {
-                    args.insert(0, path.to_string_lossy().into_owned());
-                    return run("node", &args, cwd);
-                }
-                if request.ends_with(".rs") {
-                    if let Some(file) = language_file(cwd, &request, "rs") {
-                        let tmp = tempfile::tempdir()?;
-                        let binary =
-                            tmp.path()
-                                .join(if cfg!(windows) { "main.exe" } else { "main" });
-                        let binary = binary.to_str().ok_or("Invalid binary path")?;
-                        let status = run(
-                            "rustc",
-                            &[
-                                file.to_string_lossy().into_owned(),
-                                "-o".into(),
-                                binary.into(),
-                            ],
-                            cwd,
-                        )?;
-                        return if status == 0 {
-                            run(binary, &args, cwd)
-                        } else {
-                            Ok(status)
-                        };
-                    }
-                }
+            if let Some(status) = run_file(command, cwd, &request, &args)? {
+                return Ok(status);
             }
             return Err(if request.is_empty() {
                 "No scripts found".into()
@@ -332,4 +304,62 @@ pub fn run_scripts(
     }
     child.extend(args);
     run(tool, &child, &task.dir)
+}
+
+fn run_file(command: &str, cwd: &Path, request: &str, args: &[String]) -> Result<Option<i32>> {
+    let path = Path::new(request);
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    let target = ["js", "ts", "mjs", "cjs", "py", "rs"]
+        .into_iter()
+        .find_map(|ext| {
+            let candidate = match extension {
+                Some(suffix) if suffix == ext => cwd.join(path),
+                None if !request.is_empty() && ext != "rs" => cwd.join(path.with_extension(ext)),
+                None if ext == "py" => cwd.join("main.py"),
+                _ => return None,
+            };
+            if candidate.is_file() {
+                return Some((candidate, ext));
+            }
+            let index = cwd.join(path).join(format!("index.{ext}"));
+            (extension.is_none() && !request.is_empty() && index.is_file()).then_some((index, ext))
+        });
+    let Some((file, extension)) = target else {
+        return Ok(None);
+    };
+    let file = file
+        .strip_prefix(cwd)
+        .unwrap_or(&file)
+        .to_string_lossy()
+        .into_owned();
+    let child = std::iter::once(file.clone())
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>();
+    let shortcut = std::iter::once(command.into())
+        .chain(child.iter().cloned())
+        .collect::<Vec<_>>();
+    if extension == "rs" {
+        let tmp = tempfile::tempdir()?;
+        let binary = tmp
+            .path()
+            .join(if cfg!(windows) { "main.exe" } else { "main" });
+        let binary = binary.to_str().ok_or("Invalid binary path")?;
+        let status = run("rustc", &[file, "-o".into(), binary.into()], cwd)?;
+        if status != 0 {
+            return Ok(Some(status));
+        }
+        history::record(&shortcut, false);
+        return run(binary, args, cwd).map(Some);
+    }
+    let executable = match extension {
+        "ts" => ["bun", "esno", "tsx"]
+            .into_iter()
+            .find(|name| find_program(name).is_some())
+            .ok_or("No TypeScript executor found. Install bun, esno, or tsx.")?,
+        "py" if find_program("python3").is_none() => "python",
+        "py" => "python3",
+        _ => "node",
+    };
+    history::record(&shortcut, false);
+    run(executable, &child, cwd).map(Some)
 }

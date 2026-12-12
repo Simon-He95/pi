@@ -238,7 +238,7 @@ mod unix {
     fn dispatches_go_rust_and_python_without_a_node_package() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        for tool in ["go", "cargo", "python3"] {
+        for tool in ["go", "cargo", "python3", "bun"] {
             fake(root, tool, "printf '%s\\n' \"$@\"");
         }
         fs::write(root.join("go.mod"), "").unwrap();
@@ -256,5 +256,8 @@ mod unix {
         );
         fs::write(root.join("example.py"), "").unwrap();
         assert!(run(&["prun", "example", "a b"]).contains("example.py\na b\n"));
+        fs::create_dir(root.join("typed")).unwrap();
+        fs::write(root.join("typed/index.ts"), "").unwrap();
+        assert_eq!(run(&["prun", "typed"]), "typed/index.ts\n");
     }
 }

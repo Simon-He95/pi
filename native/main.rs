@@ -41,12 +41,7 @@ fn status_code(status: ExitStatus) -> i32 {
 
 fn spawn(executable: &str, args: &[String], cwd: &Path) -> Result<process::Child> {
     #[cfg(windows)]
-    let program = env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
-        .flat_map(|dir| ["exe", "cmd", "bat"].map(|ext| dir.join(format!("{executable}.{ext}"))))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| executable.into());
+    let program = find_program(executable).unwrap_or_else(|| executable.into());
     #[cfg(not(windows))]
     let program = executable;
     Ok(Command::new(program)
@@ -54,6 +49,25 @@ fn spawn(executable: &str, args: &[String], cwd: &Path) -> Result<process::Child
         .current_dir(cwd)
         .spawn()
         .map_err(|err| format!("Could not run {executable}: {err}"))?)
+}
+
+fn find_program(executable: &str) -> Option<std::path::PathBuf> {
+    let path = env::var_os("PATH")?;
+    #[cfg(windows)]
+    let found = env::split_paths(&path)
+        .flat_map(|dir| ["exe", "cmd", "bat"].map(|ext| dir.join(format!("{executable}.{ext}"))))
+        .find(|path| path.is_file());
+    #[cfg(unix)]
+    let found = {
+        use std::os::unix::fs::PermissionsExt;
+        env::split_paths(&path)
+            .map(|dir| dir.join(executable))
+            .find(|path| {
+                path.metadata()
+                    .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+            })
+    };
+    found
 }
 
 fn run(executable: &str, args: &[String], cwd: &Path) -> Result<i32> {
