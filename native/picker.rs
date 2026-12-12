@@ -122,11 +122,15 @@ impl Mode {
     }
 }
 
-struct Screen(bool);
+struct Screen {
+    mouse: bool,
+    #[cfg(unix)]
+    signal_mask: libc::sigset_t,
+}
 
 impl Drop for Screen {
     fn drop(&mut self) {
-        if self.0 {
+        if self.mouse {
             let _ = execute!(io::stdout(), DisableMouseCapture);
         }
         let _ = execute!(
@@ -138,7 +142,12 @@ impl Drop for Screen {
         );
         let _ = terminal::disable_raw_mode();
         #[cfg(unix)]
-        ACTIVE.store(false, Ordering::Relaxed);
+        {
+            ACTIVE.store(false, Ordering::Relaxed);
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &self.signal_mask, std::ptr::null_mut());
+            }
+        }
     }
 }
 
@@ -171,15 +180,30 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
             }
         })
         .collect();
-    #[cfg(unix)]
-    {
-        event::poll(std::time::Duration::ZERO)?;
-        ACTIVE.store(true, Ordering::Relaxed);
-    }
     let multiple = mode == Mode::Multiple;
     let script = mode == Mode::Script;
     let mouse = script && !crate::history::enabled("CCOMMAND_NO_MOUSE");
-    let _screen = Screen(mouse);
+    #[cfg(unix)]
+    let signal_mask = unsafe {
+        // The picker needs SIGWINCH even if its parent blocked it.
+        let mut wakeup = std::mem::MaybeUninit::uninit();
+        let mut previous = std::mem::MaybeUninit::uninit();
+        libc::sigemptyset(wakeup.as_mut_ptr());
+        libc::sigaddset(wakeup.as_mut_ptr(), libc::SIGWINCH);
+        let result =
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, wakeup.as_ptr(), previous.as_mut_ptr());
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        previous.assume_init()
+    };
+    let _screen = Screen {
+        mouse,
+        #[cfg(unix)]
+        signal_mask,
+    };
+    #[cfg(unix)]
+    ACTIVE.store(true, Ordering::Relaxed);
     terminal::enable_raw_mode()?;
     let mut out = io::stdout().lock();
     execute!(out, EnterAlternateScreen, Show)?;
@@ -203,6 +227,8 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
     let mut offset = 0usize;
     let mut previous: Vec<(String, Vec<usize>)> = Vec::new();
     let colors = std::env::var_os("NO_COLOR").is_none();
+    #[cfg(unix)]
+    let mut reader_ready = false;
     loop {
         let (width, height) = terminal::size()?;
         let limit = usize::from(height.saturating_sub(3));
@@ -388,6 +414,15 @@ pub fn select(prompt: &str, options: &[String], mode: Mode) -> io::Result<Vec<us
         out.flush()?;
         previous = rows.into_iter().zip(marks).collect();
 
+        #[cfg(unix)]
+        if !reader_ready {
+            event::poll(std::time::Duration::ZERO)?;
+            reader_ready = true;
+            // Repeat any wakeup sent before Crossterm installed its handler.
+            if SIGNAL.load(Ordering::Relaxed) != 0 {
+                signal_hook::low_level::raise(libc::SIGWINCH)?;
+            }
+        }
         let event = event::read();
         #[cfg(unix)]
         {

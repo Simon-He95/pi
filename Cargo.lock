@@ -269,6 +269,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "farmfe_ecosystem_glob",
+ "libc",
  "serde_json",
  "serde_yaml",
  "shlex",

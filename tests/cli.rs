@@ -15,6 +15,7 @@ fn invoke(dir: &Path, command: &str, args: &[&str]) -> Output {
         .env("CCOMMAND_HISTORY_HINT", dir.join("hint"))
         .env("SHELL", "/bin/bash")
         .env_remove("PI_DEFAULT")
+        .env_remove("PRUN_BIN")
         .env_remove("CCOMMAND_NO_HISTORY")
         .env_remove("NO_HISTORY")
         .arg(command)
@@ -160,8 +161,8 @@ fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
     }
     let direct = output(invoke(root, "prun", &["--init", "bash"]));
     assert!(direct.contains(env!("CARGO_BIN_EXE_pi-native")));
-    assert!(direct.contains(r#"command "$pi_native" prun "$@""#));
-    assert!(direct.contains(r#"command "$pi_native" pfind "$@""#));
+    assert!(direct.contains(r#"command "$__PRUN_NATIVE_BIN" prun "$@""#));
+    assert!(direct.contains(r#"command "$__PRUN_NATIVE_BIN" pfind "$@""#));
     let bash = output(invoke(
         root,
         "prun",
@@ -170,14 +171,42 @@ fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
     assert!(bash.contains("local -a cmd=(node '/path with spaces/prun.mjs')"));
     let legacy_ps = output(invoke(root, "prun", &["--init", "powershell"]));
     assert!(legacy_ps.contains(r#"$env:PRUN_HISTORY_SHELL = "powershell""#));
-    let pwsh = output(invoke(root, "prun", &["--init", "pwsh", "node ./prun.mjs"]));
-    assert!(pwsh.contains("@('node', './prun.mjs')"));
+    let pwsh = output(invoke(
+        root,
+        "prun",
+        &[
+            "--init",
+            "pwsh",
+            "node './owner’s PI_NATIVE_PLACEHOLDER/prun.mjs'",
+        ],
+    ));
+    assert!(pwsh.contains("@('node', './owner’’s PI_NATIVE_PLACEHOLDER/prun.mjs')"));
     for command in ["prun", "pfind"] {
         let results = output(invoke(root, command, &["--doctor"]));
         assert!(results.contains("profile exists: no"));
         assert!(results.contains("last hint exists: no"));
     }
     assert!(!root.join(".bashrc").exists());
+}
+
+#[test]
+fn inserts_the_native_hook_path_verbatim() {
+    let tmp = TempDir::new().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let dir = root.join("PI_BIN_PLACEHOLDER");
+    fs::create_dir(&dir).unwrap();
+    let native = dir.join(format!("pi-native{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_pi-native"), &native).unwrap();
+    let hook = output(
+        Command::new(native)
+            .env_remove("PRUN_BIN")
+            .args(["prun", "--init", "bash"])
+            .output()
+            .unwrap(),
+    );
+    assert!(hook.lines().any(|line| {
+        line.starts_with("__PRUN_NATIVE_BIN=") && line.contains("PI_BIN_PLACEHOLDER")
+    }));
 }
 
 #[cfg(unix)]
