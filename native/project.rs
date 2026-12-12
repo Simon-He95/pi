@@ -60,7 +60,20 @@ pub struct Flags {
     pub json: bool,
 }
 
-pub fn detected(cwd: &Path) -> &str {
+pub fn detected(cwd: &Path) -> String {
+    if let Some(manager) = ancestor(cwd, "package.json")
+        .and_then(|dir| read_json(&dir.join("package.json")))
+        .and_then(|pkg| {
+            let spec = pkg["packageManager"].as_str()?;
+            let name = spec.split('@').next()?.trim_start_matches(['~', '^']);
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+    {
+        return manager;
+    }
+    if cwd.join("bun.lockb").is_file() {
+        return "bun".into();
+    }
     TOOLS
         .iter()
         .find_map(|(tool, indicators)| {
@@ -68,7 +81,14 @@ pub fn detected(cwd: &Path) -> &str {
                 .any(|dir| indicators.iter().any(|name| dir.join(name).is_file()))
                 .then_some(*tool)
         })
-        .unwrap_or("npm")
+        .unwrap_or_else(|| {
+            if cwd.join("lerna.json").is_file() {
+                "yarn"
+            } else {
+                "npm"
+            }
+        })
+        .into()
 }
 
 pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
@@ -85,27 +105,39 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
             Some((*tool, root, indicators))
         })
         .collect();
-    let detected = candidates.first().map_or("npm", |entry| entry.0);
+    let detected = detected(cwd);
+    let detected = if detected == "npm" && candidates.len() == 1 {
+        candidates[0].0
+    } else {
+        &detected
+    };
     let config = config_home().join("pi/workspace-tools.json");
     let mut preferences = read_json(&config)
         .and_then(|value| value["workspaces"].as_object().cloned())
         .unwrap_or_default();
+    let stored_key = preferences
+        .keys()
+        .filter(|key| cwd.starts_with(key))
+        .max_by_key(|key| key.len())
+        .cloned();
     let key = match candidates.first() {
         Some(first) if candidates.iter().all(|candidate| candidate.1 == first.1) => {
             first.1.to_string_lossy().into_owned()
         }
-        None => preferences
-            .keys()
-            .filter(|key| cwd.starts_with(key))
-            .max_by_key(|key| key.len())
-            .cloned()
+        None => stored_key
+            .clone()
             .unwrap_or_else(|| cwd.to_string_lossy().into_owned()),
         _ => cwd.to_string_lossy().into_owned(),
     };
     let eligible = |tool: &str| candidates.iter().any(|candidate| candidate.0 == tool);
     let mut dirty = false;
     if flags.forget {
-        let removed = preferences.remove(&key).is_some();
+        let forget_key = if !flags.choose && (flags.inspect || flags.forget_only) {
+            stored_key.as_deref().unwrap_or(&key)
+        } else {
+            &key
+        };
+        let removed = preferences.remove(forget_key).is_some();
         dirty |= removed;
         if !flags.choose && !flags.json {
             println!(
@@ -158,7 +190,14 @@ pub fn resolve(cwd: &Path, flags: &Flags) -> Result<Option<String>> {
             tool = Some(preferred.into());
         } else if !picker::interactive() {
             source = "non-interactive-fallback";
-            tool = Some(detected.into());
+            tool = Some(
+                if eligible(detected) {
+                    detected
+                } else {
+                    candidates[0].0
+                }
+                .into(),
+            );
         } else if (flags.choose || !flags.inspect) && !flags.forget_only {
             let labels: Vec<_> = candidates
                 .iter()

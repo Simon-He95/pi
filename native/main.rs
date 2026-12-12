@@ -16,13 +16,31 @@ fn main() {
     let mut argv = env::args().skip(1);
     let command = argv.next().unwrap_or_else(|| "pi".into());
     let args = argv.collect::<Vec<_>>();
-    match dispatch(&command, args) {
+    match install_signal_handlers().and_then(|()| dispatch(&command, args)) {
         Ok(code) => process::exit(code),
         Err(error) => {
             eprintln!("[pi] {error}");
             process::exit(1);
         }
     }
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() -> Result<()> {
+    Ok(picker::install_signal_handlers()?)
+}
+
+#[cfg(windows)]
+fn install_signal_handlers() -> Result<()> {
+    use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_C_EVENT};
+
+    unsafe extern "system" fn on_control_event(event: u32) -> i32 {
+        // The package manager receives Ctrl+C separately. Keep waiting for it to exit.
+        i32::from(event == CTRL_C_EVENT)
+    }
+
+    unsafe { SetConsoleCtrlHandler(Some(on_control_event), 1) };
+    Ok(())
 }
 
 fn status_code(status: ExitStatus) -> i32 {
@@ -161,7 +179,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
         return Ok(0);
     }
     if package_root.is_none() {
-        if project::ancestor(&cwd, "go.mod").is_some() {
+        if cwd.join("main.go").is_file() || project::ancestor(&cwd, "go.mod").is_some() {
             let prefix = match command {
                 "pi" if args.is_empty() => vec!["mod", "tidy"],
                 "pi" => vec!["get"],
@@ -223,7 +241,7 @@ fn dispatch(command: &str, mut args: Vec<String>) -> Result<i32> {
             run(delegate, &args, &cwd)
         }
         "pinit" => run(
-            match project::detected(&cwd) {
+            match project::detected(&cwd).as_str() {
                 tool @ ("yarn" | "pnpm") => tool,
                 _ => "npm",
             },

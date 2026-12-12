@@ -37,6 +37,26 @@ fn status(dir: &Path, args: &[&str]) -> Value {
 }
 
 #[test]
+fn detects_the_manager_declared_in_package_json_without_a_lockfile() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"packageManager":"yarn@4.3.0"}"#,
+    )
+    .unwrap();
+    let declared = status(root, &["--show-tool", "--json"]);
+    assert_eq!(declared["tool"], "yarn");
+    assert_eq!(declared["source"], "detected-tool");
+
+    fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+    fs::write(root.join("bun.lock"), "").unwrap();
+    let fallback = status(root, &["--show-tool", "--json"]);
+    assert_eq!(fallback["detected"], "yarn");
+    assert_eq!(fallback["tool"], "pnpm");
+}
+
+#[test]
 fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
@@ -57,7 +77,7 @@ fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
     assert_eq!(picked["source"], "saved-preference");
     // Invoke from a child in the same workspace with the original configuration directory.
     let child = Command::new(env!("CARGO_BIN_EXE_pi-native"))
-        .current_dir(nested)
+        .current_dir(&nested)
         .env("APPDATA", root.join("config"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .args(["pi", "--show-tool", "--json"])
@@ -65,10 +85,16 @@ fn resolves_saves_forgets_and_removes_stale_workspace_choices() {
         .unwrap();
     let child: Value = serde_json::from_str(&output(child)).unwrap();
     assert_eq!(child["tool"], "bun");
-    assert_eq!(
-        status(root, &["--forget-tool", "--show-tool", "--json"])["tool"],
-        "pnpm"
-    );
+    fs::write(nested.join("yarn.lock"), "").unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_pi-native"))
+        .current_dir(&nested)
+        .env("APPDATA", root.join("config"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .args(["pi", "--forget-tool"])
+        .output()
+        .unwrap();
+    assert!(output(child).contains("Cleared the saved package-manager choice"));
+    assert_eq!(status(root, &["--show-tool", "--json"])["tool"], "pnpm");
     output(invoke(root, "pi", &["--choose-tool=bun"]));
     fs::remove_file(root.join("bun.lock")).unwrap();
     let snapshot = status(root, &["--show-tool", "--json"]);
@@ -201,7 +227,13 @@ mod unix {
         .unwrap();
         fs::write(
             root.join("pnpm-workspace.yaml"),
-            "packages:\n  - packages/*\n",
+            "packages:\n  - '{apps,packages}/*'\n  - '!packages/excluded'\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("packages/excluded")).unwrap();
+        fs::write(
+            root.join("packages/excluded/package.json"),
+            r#"{"name":"excluded","scripts":{"build:web":"echo bad"}}"#,
         )
         .unwrap();
         fs::write(
@@ -222,6 +254,7 @@ mod unix {
         };
         assert!(run(&["prun", "prv", "--port", "3000"]).contains("run\npreview\n--port\n3000"));
         assert!(run(&["pfind", "app", "bw"]).contains("packages/app\nrun\nbuild:web"));
+        assert!(run(&["pfind", "build:web"]).contains("packages/app\nrun\nbuild:web"));
         assert!(!root.join("hint").exists());
         output(
             command(root, root)
@@ -241,12 +274,14 @@ mod unix {
         for tool in ["go", "cargo", "python3", "bun"] {
             fake(root, tool, "printf '%s\\n' \"$@\"");
         }
-        fs::write(root.join("go.mod"), "").unwrap();
         fs::write(root.join("main.go"), "").unwrap();
         let run = |args: &[&str]| output(command(root, root).args(args).output().unwrap());
+        assert!(run(&["prun"]).contains("main.go"));
+        fs::write(root.join("go.mod"), "").unwrap();
         assert_eq!(run(&["pi"]), "mod\ntidy\n");
         assert!(run(&["prun"]).contains("main.go"));
         fs::remove_file(root.join("go.mod")).unwrap();
+        fs::remove_file(root.join("main.go")).unwrap();
         let nested = root.join("nested");
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("Cargo.toml"), "").unwrap();

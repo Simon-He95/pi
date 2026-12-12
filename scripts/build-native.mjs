@@ -9,4 +9,4 @@ const metadata = JSON.parse(execFileSync(cargo, ['metadata', '--locked', '--no-d
 execFileSync(cargo, ['build', '--release', '--locked'], { stdio: 'inherit' })
 const dest = join('dist', `${process.platform}-${process.arch}`)
 mkdirSync(dest, { recursive: true })
-copyFileSync(join(metadata.target_directory, 'release', name), join(dest, name))
+copyFileSync(join(metadata.target_directory, process.env.CARGO_BUILD_TARGET || '', 'release', name), join(dest, name))

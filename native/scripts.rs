@@ -30,29 +30,24 @@ fn manifests(root: &Path, tool: &str) -> Vec<PathBuf> {
     };
     let mut files = vec![root.join("package.json")];
     if let Some(patterns) = patterns {
-        let mut exclude = Vec::new();
-        for pattern in patterns.iter().filter_map(Value::as_str) {
-            if let Some(pattern) = pattern.strip_prefix('!') {
-                if let Ok(pattern) = glob::Pattern::new(pattern) {
-                    exclude.push(pattern);
-                }
-            } else if let Ok(paths) = glob::glob(&format!(
-                "{}/{pattern}/package.json",
-                glob::Pattern::escape(&root.to_string_lossy())
-            )) {
-                files.extend(paths.filter_map(|path| path.ok()).filter(|path| {
-                    path.strip_prefix(root)
-                        .is_ok_and(|relative| !relative.iter().any(|part| part == "node_modules"))
-                }));
-            }
+        let mut patterns: Vec<_> = patterns
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|pattern| format!("{}/package.json", pattern.trim_end_matches('/')))
+            .collect();
+        patterns.sort_by_key(|pattern| pattern.starts_with('!'));
+        patterns.push("!**/node_modules/".into());
+        patterns.push("!**/.git/".into());
+        if let Ok(walker) = globwalk::GlobWalkerBuilder::from_patterns(root, &patterns)
+            .file_type(globwalk::FileType::FILE)
+            .build()
+        {
+            files.extend(
+                walker
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.into_path()),
+            );
         }
-        files.retain(|file| {
-            !exclude.iter().any(|pattern| {
-                file.parent()
-                    .and_then(|dir| dir.strip_prefix(root).ok())
-                    .is_some_and(|dir| pattern.matches_path(dir))
-            })
-        });
     } else {
         files.extend(
             files_below(root)
@@ -153,7 +148,8 @@ pub fn run_scripts(
                     .is_some_and(|data| !data["workspaces"].is_null())
         })
         .unwrap_or(root);
-    let tool = project::detected(cwd);
+    let detected = project::detected(cwd);
+    let tool = detected.as_str();
     let mut tasks = load_tasks(if find && root.join("package.json").is_file() {
         manifests(workspace, tool)
     } else {
@@ -282,7 +278,7 @@ pub fn run_scripts(
                 false,
             )?;
             let Some(&index) = selection.first() else {
-                return Ok(0);
+                return Ok(130);
             };
             choices[index]
         }

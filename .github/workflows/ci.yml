@@ -16,8 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, target: linux-x64}
-          - {os: ubuntu-22.04-arm, target: linux-arm64}
+          - {os: ubuntu-22.04, target: linux-x64, rust_target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-22.04-arm, target: linux-arm64, rust_target: aarch64-unknown-linux-musl}
           - {os: macos-15-intel, target: darwin-x64}
           - {os: macos-15, target: darwin-arm64}
           - {os: windows-2025, target: win32-x64}
@@ -32,7 +32,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Select the static Linux build target
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add "${{ matrix.rust_target }}"
+          echo "CARGO_BUILD_TARGET=${{ matrix.rust_target }}" >> "$GITHUB_ENV"
       - run: npm run build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
       - run: python3 tests/terminal.py
         if: runner.os != 'Windows'
       - name: Archive native binary
@@ -97,3 +105,6 @@ jobs:
         with:
           name: npm-package
       - run: node scripts/smoke-packed.mjs --existing
+      - name: Smoke-test the installed package on Alpine Linux
+        if: runner.os == 'Linux' && matrix.node == 24
+        run: docker run --rm -v "$PWD:/repo" -w /repo node:24-alpine node scripts/smoke-packed.mjs --existing

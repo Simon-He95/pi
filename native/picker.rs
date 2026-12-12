@@ -1,5 +1,5 @@
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
+    cursor::{MoveTo, Show},
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
         KeyModifiers,
@@ -10,6 +10,31 @@ use crossterm::{
 };
 use std::io::{self, IsTerminal, Write};
 use unicode_width::UnicodeWidthChar;
+
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+#[cfg(unix)]
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+pub fn install_signal_handlers() -> io::Result<()> {
+    use signal_hook::{consts::signal::*, low_level};
+    for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+        unsafe {
+            low_level::register(signal, move || {
+                if ACTIVE.load(Ordering::Relaxed) {
+                    SIGNAL.store(signal, Ordering::Relaxed);
+                } else {
+                    let _ = low_level::emulate_default_handler(signal);
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
 
 pub fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
@@ -47,6 +72,8 @@ impl Drop for Screen {
             LeaveAlternateScreen
         );
         let _ = terminal::disable_raw_mode();
+        #[cfg(unix)]
+        ACTIVE.store(false, Ordering::Relaxed);
     }
 }
 
@@ -64,11 +91,14 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
         })
         .collect();
     let searchable: Vec<_> = labels.iter().map(|label| label.to_lowercase()).collect();
-    terminal::enable_raw_mode()?;
+    #[cfg(unix)]
+    ACTIVE.store(true, Ordering::Relaxed);
     let _screen = Screen;
+    terminal::enable_raw_mode()?;
     let mut out = io::stdout().lock();
-    execute!(out, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
-    let mut query = String::new();
+    execute!(out, EnterAlternateScreen, EnableBracketedPaste, Show)?;
+    let mut query = Vec::<char>::new();
+    let mut input_cursor = 0;
     let mut selected = vec![false; options.len()];
     let mut matches: Vec<_> = (0..options.len()).collect();
     let mut cursor = 0usize;
@@ -80,7 +110,8 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
         if limit > 0 {
             offset = offset.min(cursor).max((cursor + 1).saturating_sub(limit));
         }
-        let mut rows = vec![prompt.to_owned(), format!("> {query}")];
+        let input: String = query.iter().collect();
+        let mut rows = vec![prompt.to_owned(), format!("> {input}")];
         rows.extend(
             matches
                 .iter()
@@ -163,16 +194,45 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
         if color != Color::Reset {
             queue!(out, ResetColor)?;
         }
+        if height > 2 {
+            let column = 2 + query[..input_cursor]
+                .iter()
+                .map(|ch| ch.width().unwrap_or(0))
+                .sum::<usize>();
+            queue!(
+                out,
+                MoveTo(column.min(usize::from(width.saturating_sub(1))) as u16, 1)
+            )?;
+        }
         out.flush()?;
         previous = rows;
 
-        match event::read()? {
+        #[cfg(unix)]
+        let event = loop {
+            let signal = SIGNAL.load(Ordering::Relaxed);
+            if signal != 0 {
+                drop(out);
+                drop(_screen);
+                signal_hook::low_level::emulate_default_handler(signal)?;
+                std::process::exit(128 + signal);
+            }
+            if event::poll(std::time::Duration::from_millis(50))? {
+                break event::read()?;
+            }
+        };
+        #[cfg(windows)]
+        let event = event::read()?;
+
+        match event {
             Event::Resize(_, _) => {
                 queue!(out, Clear(ClearType::All))?;
                 previous.clear();
             }
             Event::Paste(paste) => {
-                query.extend(paste.chars().filter(|ch| !ch.is_control()));
+                let pasted: Vec<_> = paste.chars().filter(|ch| !ch.is_control()).collect();
+                let count = pasted.len();
+                query.splice(input_cursor..input_cursor, pasted);
+                input_cursor += count;
                 refilter(&searchable, &query, &mut matches);
                 cursor = 0;
             }
@@ -183,6 +243,7 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                         || key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
                     query.clear();
+                    input_cursor = 0;
                     refilter(&searchable, &query, &mut matches);
                     cursor = 0;
                 }
@@ -199,28 +260,53 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
                     }
                     return Ok(matches.get(cursor).copied().into_iter().collect());
                 }
-                KeyCode::Up | KeyCode::BackTab => cursor = cursor.saturating_sub(1),
-                KeyCode::Down => cursor = (cursor + 1).min(matches.len().saturating_sub(1)),
+                KeyCode::Up if !matches.is_empty() => {
+                    cursor = cursor.checked_sub(1).unwrap_or(matches.len() - 1);
+                }
+                KeyCode::Down if !matches.is_empty() => cursor = (cursor + 1) % matches.len(),
                 KeyCode::PageUp => cursor = cursor.saturating_sub(limit),
                 KeyCode::PageDown => cursor = (cursor + limit).min(matches.len().saturating_sub(1)),
-                KeyCode::Tab | KeyCode::Char(' ') if multiple => {
+                KeyCode::Char(' ') if multiple => {
                     if let Some(&id) = matches.get(cursor) {
                         selected[id] = !selected[id];
-                        cursor = (cursor + 1).min(matches.len() - 1);
                     }
                 }
-                KeyCode::Home => cursor = 0,
-                KeyCode::End => cursor = matches.len().saturating_sub(1),
+                KeyCode::Tab => {
+                    if let Some(&id) = matches.get(cursor) {
+                        query = labels[id].chars().collect();
+                        input_cursor = query.len();
+                        refilter(&searchable, &query, &mut matches);
+                        cursor = 0;
+                    }
+                }
+                KeyCode::Left => input_cursor = input_cursor.saturating_sub(1),
+                KeyCode::Right => input_cursor = (input_cursor + 1).min(query.len()),
+                KeyCode::Home => input_cursor = 0,
+                KeyCode::End => input_cursor = query.len(),
+                KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input_cursor = 0;
+                }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input_cursor = query.len();
+                }
                 KeyCode::Char(ch)
                     if !key
                         .modifiers
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    query.push(ch);
+                    query.insert(input_cursor, ch);
+                    input_cursor += 1;
                     refilter(&searchable, &query, &mut matches);
                     cursor = 0;
                 }
-                KeyCode::Backspace if query.pop().is_some() => {
+                KeyCode::Backspace if input_cursor > 0 => {
+                    input_cursor -= 1;
+                    query.remove(input_cursor);
+                    refilter(&searchable, &query, &mut matches);
+                    cursor = 0;
+                }
+                KeyCode::Delete if input_cursor < query.len() => {
+                    query.remove(input_cursor);
                     refilter(&searchable, &query, &mut matches);
                     cursor = 0;
                 }
@@ -231,8 +317,8 @@ pub fn select(prompt: &str, options: &[String], multiple: bool) -> io::Result<Ve
     }
 }
 
-fn refilter(labels: &[String], query: &str, matches: &mut Vec<usize>) {
-    let query = query.to_lowercase();
+fn refilter(labels: &[String], query: &[char], matches: &mut Vec<usize>) {
+    let query = query.iter().collect::<String>().to_lowercase();
     let mut ranked: Vec<_> = labels
         .iter()
         .enumerate()

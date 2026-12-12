@@ -13,8 +13,26 @@ function setup(argv = process.argv.slice(2), command = basename(process.argv[1] 
 
   return new Promise((resolve, reject) => {
     const child = spawn(executable, [command, ...argv], { stdio: 'inherit' })
-    child.once('error', reject)
+    function forwardHangup() {
+      child.kill('SIGHUP')
+    }
+    function forwardTerminate() {
+      child.kill('SIGTERM')
+    }
+    function cleanup() {
+      process.off('SIGHUP', forwardHangup)
+      process.off('SIGTERM', forwardTerminate)
+    }
+    if (process.platform !== 'win32') {
+      process.on('SIGHUP', forwardHangup)
+      process.on('SIGTERM', forwardTerminate)
+    }
+    child.once('error', (error) => {
+      cleanup()
+      reject(error)
+    })
     child.once('exit', (code, signal) => {
+      cleanup()
       process.exitCode = code ?? (128 + (constants.signals[signal] || 0))
       resolve()
     })

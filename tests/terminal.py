@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import struct
 import subprocess
 import tempfile
@@ -14,10 +15,11 @@ import time
 
 
 class Terminal:
-    def __init__(self, args, cwd, env):
+    def __init__(self, args, cwd, env, status=0):
         self.master, self.slave = pty.openpty()
         self.resize(24, 100)
         self.original = termios.tcgetattr(self.slave)
+        self.status = status
         self.child = subprocess.Popen(
             args, cwd=cwd, env=env, stdin=self.slave,
             stdout=self.slave, stderr=self.slave,
@@ -45,7 +47,7 @@ class Terminal:
     def __exit__(self, kind, _value, _traceback):
         try:
             if kind is None:
-                assert self.child.wait(timeout=10) == 0
+                assert self.child.wait(timeout=10) == self.status
                 assert termios.tcgetattr(self.slave) == self.original
         finally:
             if self.child.poll() is None:
@@ -81,10 +83,14 @@ def main():
         (root / "package-lock.json").touch()
 
         for key in (b"\x1b", b"\x03"):
-            with Terminal(["node", repo / "prun.mjs"], root, test_env) as terminal:
+            with Terminal(["node", repo / "prun.mjs"], root, test_env, status=130) as terminal:
                 terminal.read_until(b"Esc Cancel")
                 terminal.send(key)
         assert not (root / ".bashrc").exists()
+        with Terminal(["node", repo / "prun.mjs"], root, test_env, status=143) as terminal:
+            terminal.read_until(b"Esc Cancel")
+            terminal.child.send_signal(signal.SIGTERM)
+            terminal.read_until(b"\x1b[?1049l")
 
         with Terminal(["node", repo / "prun.mjs"], root, test_env) as terminal:
             terminal.read_until(b"Esc Cancel")
@@ -96,7 +102,7 @@ def main():
             terminal.send(b"\r")
             terminal.read_until(b"terminal-selection-ok\r\n")
 
-        with Terminal(["node", repo / "pfind.mjs"], root, {**test_env, "PI_NO_AUTO_INIT": "0"}) as terminal:
+        with Terminal(["node", repo / "pfind.mjs"], root, {**test_env, "PI_NO_AUTO_INIT": "0"}, status=130) as terminal:
             terminal.read_until(b"Esc Cancel")
             terminal.send(b"\x03")
         assert 'eval "$(prun --init bash)"' in (root / ".bashrc").read_text()
@@ -107,7 +113,13 @@ def main():
         install_env = {**test_env, "PATH": f"{root}{os.pathsep}{test_env['PATH']}"}
         with Terminal(["node", repo / "pil.mjs"], root, install_env) as terminal:
             terminal.read_until(b"Space Select")
-            terminal.send(b"  \r")
+            terminal.send(b"omea\x1b[Dg")
+            terminal.read_until(b"> omega")
+            terminal.send(b"\x03")
+
+        with Terminal(["node", repo / "pil.mjs"], root, install_env) as terminal:
+            terminal.read_until(b"Space Select")
+            terminal.send(b" \x1b[B \r")
         assert set((root / "installs").read_text().splitlines()) == {
             "install alpha@latest", "install omega@latest -D",
         }
