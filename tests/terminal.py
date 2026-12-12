@@ -74,7 +74,8 @@ def main():
                 "中文-task": """node -e "console.log(['terminal','selection','ok'].join('-'))" """.strip(),
                 "omega": "echo omega-started",
             },
-            "dependencies": {"alpha": "1.0.0", "omega": "2.0.0"},
+            "dependencies": {"alpha": "1.0.0"},
+            "devDependencies": {"omega": "2.0.0"},
         }
         (root / "package.json").write_text(json.dumps(package, ensure_ascii=False))
         (root / "package-lock.json").touch()
@@ -99,6 +100,17 @@ def main():
             terminal.read_until(b"Esc Cancel")
             terminal.send(b"\x03")
         assert 'eval "$(prun --init bash)"' in (root / ".bashrc").read_text()
+
+        stub = root / "npm"
+        stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> installs\n")
+        stub.chmod(0o755)
+        install_env = {**test_env, "PATH": f"{root}{os.pathsep}{test_env['PATH']}"}
+        with Terminal(["node", repo / "pil.mjs"], root, install_env) as terminal:
+            terminal.read_until(b"Space Select")
+            terminal.send(b"  \r")
+        assert set((root / "installs").read_text().splitlines()) == {
+            "install alpha@latest", "install omega@latest -D",
+        }
 
         (root / "bun.lock").touch()
         with Terminal(["node", repo / "pi.mjs", "--choose-tool"], root, test_env) as terminal:
