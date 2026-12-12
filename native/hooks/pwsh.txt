@@ -5,18 +5,24 @@ $script:__PRUN_HISTORY_READY = $false
 
 function global:prun {
   param([Parameter(ValueFromRemainingArguments = $true)] [string[]] $CliArgs)
+  $native = PI_NATIVE_PLACEHOLDER
   $command = $script:__prun_bin[0]
-  if ($command -ieq "prun") {
-    $resolved = Get-Command -Name $command -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -ne $resolved) {
-      if ($resolved.Path) { $command = $resolved.Path }
-      elseif ($resolved.Definition) { $command = $resolved.Definition }
-      elseif ($resolved.Source) { $command = $resolved.Source }
-    }
-  }
   $extra = @()
-  if ($script:__prun_bin.Count -gt 1) {
-    $extra = $script:__prun_bin[1..($script:__prun_bin.Count - 1)]
+  if ($native -and (Test-Path -LiteralPath $native -PathType Leaf)) {
+    $command = $native
+    $extra = @('prun')
+  } else {
+    if ($command -ieq "prun") {
+      $resolved = Get-Command -Name $command -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($null -ne $resolved) {
+        if ($resolved.Path) { $command = $resolved.Path }
+        elseif ($resolved.Definition) { $command = $resolved.Definition }
+        elseif ($resolved.Source) { $command = $resolved.Source }
+      }
+    }
+    if ($script:__prun_bin.Count -gt 1) {
+      $extra = $script:__prun_bin[1..($script:__prun_bin.Count - 1)]
+    }
   }
   & $command @extra @CliArgs
 }

@@ -26,11 +26,21 @@ function __prun_run_with_history
 end
 
 function prun
-  __prun_run_with_history PI_BIN_PLACEHOLDER $argv
+  set -l pi_native PI_NATIVE_PLACEHOLDER
+  if test -x "$pi_native"
+    __prun_run_with_history "$pi_native" prun $argv
+  else
+    __prun_run_with_history PI_BIN_PLACEHOLDER $argv
+  end
 end
 
 function pfind
-  __prun_run_with_history pfind $argv
+  set -l pi_native PI_NATIVE_PLACEHOLDER
+  if test -x "$pi_native"
+    __prun_run_with_history "$pi_native" pfind $argv
+  else
+    __prun_run_with_history pfind $argv
+  end
 end
 
 function pi

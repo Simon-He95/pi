@@ -1,8 +1,21 @@
 export PRUN_HOOK_ACTIVE=1
 export PRUN_HISTORY_SHELL=zsh
 prun() {
+  local pi_native=PI_NATIVE_PLACEHOLDER
+  if [[ -x "$pi_native" ]]; then
+    command "$pi_native" prun "$@"
+    return $?
+  fi
   local -a cmd=(PI_BIN_PLACEHOLDER)
   command "${cmd[@]}" "$@"
+}
+pfind() {
+  local pi_native=PI_NATIVE_PLACEHOLDER
+  if [[ -x "$pi_native" ]]; then
+    command "$pi_native" pfind "$@"
+  else
+    command pfind "$@"
+  fi
 }
 __prun_sync_history() {
   local history_disable

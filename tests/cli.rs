@@ -158,6 +158,10 @@ fn emits_shell_hooks_and_read_only_doctor_diagnostics() {
         assert!(script.contains("PRUN_HOOK_ACTIVE"));
         assert!(script.contains(marker), "{shell}: {script}");
     }
+    let direct = output(invoke(root, "prun", &["--init", "bash"]));
+    assert!(direct.contains(env!("CARGO_BIN_EXE_pi-native")));
+    assert!(direct.contains(r#"command "$pi_native" prun "$@""#));
+    assert!(direct.contains(r#"command "$pi_native" pfind "$@""#));
     let bash = output(invoke(
         root,
         "prun",

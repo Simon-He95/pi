@@ -131,6 +131,8 @@ pi --list-tools --json
 
 `prun` and `pfind` can make the command selected by the fuzzy UI available immediately in your shell history.
 
+The Bash, Zsh, and Fish hooks let `prun` and `pfind` start the native binary directly. The PowerShell hook does this for `prun`. Reload the hook after moving the npm installation.
+
 Manual setup:
 
 ```bash
